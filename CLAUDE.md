@@ -29,3 +29,9 @@ Marketing site for the Jumping Knights chess academy (New York).
 - Never put API keys or tokens (Anthropic, Telegram) in `frontend/` code. They live only in backend env vars / GitHub Secrets.
 - Never commit `.env` files.
 - Keep site content as is unless asked; known inconsistencies: private lessons shown as $100/session (Programs) vs $80/hour (FAQ); group $600/12 classes vs "$40/session" (FAQ); Tots "max 4" vs group "4-6".
+
+## Interactive lessons (video + puzzles)
+- A lesson is a normal private video plus a JSON spec (`VideoRec.spec`). Coach: `/coach` -> "Add lesson file" on a video. Format: `backend/src/lessonSpec.ts` (zod; answers are checked as legal moves at upload).
+- The spec holds the answers, so it is only returned by `/videos/:id/unlock` (right password) and `/coach/videos/:id/play`. The public feed only exposes an `interactive` flag.
+- Student player: `frontend/src/components/videos/LessonPlayer.tsx` (chess.js bundled, no CDN, no uploaded code runs). Progress is kept in the browser's localStorage only.
+- To import a saved single-file HTML lesson: `node backend/scripts/extract-artifact-lesson.mjs lesson.html out/` -> `out/lesson.mp4` + `out/lesson.json`. Upload the mp4 on /coach, then add the json as its lesson file.

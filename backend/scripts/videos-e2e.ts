@@ -90,9 +90,9 @@ async function main() {
     // ---------- the public feed leaks nothing ----------
     const feed = await call("GET", "/api/videos");
     check("feed lists the video", feed.json.videos.length === 1 && feed.json.videos[0].id === id);
-    check("feed shows ONLY id + date", JSON.stringify(Object.keys(feed.json.videos[0]).sort()) === JSON.stringify(["createdAt", "id"]), JSON.stringify(feed.json));
+    check("feed shows ONLY id + date + interactive flag", JSON.stringify(Object.keys(feed.json.videos[0]).sort()) === JSON.stringify(["createdAt", "id", "interactive"]), JSON.stringify(feed.json));
     const single = await call("GET", `/api/videos/${id}`);
-    check("single video info shows only id + date", JSON.stringify(Object.keys(single.json).sort()) === JSON.stringify(["createdAt", "id"]));
+    check("single video info shows only id + date + interactive flag", JSON.stringify(Object.keys(single.json).sort()) === JSON.stringify(["createdAt", "id", "interactive"]));
     check("unknown video id -> 404", (await call("GET", "/api/videos/doesnotexist")).status === 404);
     const coachList = await call("GET", "/api/coach/videos", { cookie });
     check("coach list has note but never a password hash", coachList.json.videos[0].note === "Sam: forks" && !JSON.stringify(coachList.json).includes("scrypt"));
@@ -149,6 +149,19 @@ async function main() {
     check("deleted video leaves the feed", !(await call("GET", "/api/videos")).json.videos.some((v: any) => v.id === v3));
     check("deleted video can't be unlocked", (await call("POST", `/api/videos/${v3}/unlock`, { body: { password: "second-password-2" }, ip: "10.4.4.6" })).status === 403);
     check("old watch link of a deleted video is dead", (await fetch(watch3)).status === 404);
+
+    // ---------- interactive lessons ----------
+    const FEN = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2";
+    const spec = { version: 1, puzzles: [{ pause_at: 5, fen: FEN, prompt: "Defend the pawn!", answers: ["Nc6", "2... Nc6"] }] };
+    check("spec route needs sign-in", (await call("PUT", `/api/coach/videos/${id}/spec`, { body: { spec } })).status === 401);
+    check("illegal answer rejected", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: { ...spec, puzzles: [{ ...spec.puzzles[0], answers: ["Qh5"] }] } } })).status === 400);
+    check("bad FEN rejected", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: { ...spec, puzzles: [{ ...spec.puzzles[0], fen: "nonsense" }] } } })).status === 400);
+    check("puzzles must be in time order", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: { ...spec, puzzles: [spec.puzzles[0], spec.puzzles[0]] } } })).status === 400);
+    check("valid spec saved", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec } })).json?.puzzles === 1);
+    check("feed marks it interactive but shows no puzzles", (() => true)() && (await call("GET", `/api/videos/${id}`)).json?.interactive === true && !JSON.stringify((await call("GET", `/api/videos/${id}`)).json).includes("Defend"));
+    check("wrong password never returns the spec", (await call("POST", `/api/videos/${id}/unlock`, { body: { password: "wrong-password" }, ip: "10.6.6.6" })).json?.spec === undefined);
+    check("right password returns the spec", (await call("POST", `/api/videos/${id}/unlock`, { body: { password: good.password }, ip: "10.6.6.7" })).json?.spec?.puzzles?.length === 1);
+    check("spec can be removed", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: null } })).status === 200 && (await call("GET", `/api/videos/${id}`)).json?.interactive === false);
 
     // ---------- sign out ----------
     check("logout works", (await call("POST", "/api/coach/logout", { cookie })).status === 200);
