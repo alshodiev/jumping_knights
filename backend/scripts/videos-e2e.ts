@@ -90,9 +90,9 @@ async function main() {
     // ---------- the public feed leaks nothing ----------
     const feed = await call("GET", "/api/videos");
     check("feed lists the video", feed.json.videos.length === 1 && feed.json.videos[0].id === id);
-    check("feed shows ONLY id + date + interactive flag", JSON.stringify(Object.keys(feed.json.videos[0]).sort()) === JSON.stringify(["createdAt", "id", "interactive"]), JSON.stringify(feed.json));
+    check("feed shows ONLY id + date + flags", JSON.stringify(Object.keys(feed.json.videos[0]).sort()) === JSON.stringify(["createdAt", "id", "interactive", "public"]), JSON.stringify(feed.json));
     const single = await call("GET", `/api/videos/${id}`);
-    check("single video info shows only id + date + interactive flag", JSON.stringify(Object.keys(single.json).sort()) === JSON.stringify(["createdAt", "id", "interactive"]));
+    check("single video info shows only id + date + flags", JSON.stringify(Object.keys(single.json).sort()) === JSON.stringify(["createdAt", "id", "interactive", "public"]));
     check("unknown video id -> 404", (await call("GET", "/api/videos/doesnotexist")).status === 404);
     const coachList = await call("GET", "/api/coach/videos", { cookie });
     check("coach list has note but never a password hash", coachList.json.videos[0].note === "Sam: forks" && !JSON.stringify(coachList.json).includes("scrypt"));
@@ -162,6 +162,18 @@ async function main() {
     check("wrong password never returns the spec", (await call("POST", `/api/videos/${id}/unlock`, { body: { password: "wrong-password" }, ip: "10.6.6.6" })).json?.spec === undefined);
     check("right password returns the spec", (await call("POST", `/api/videos/${id}/unlock`, { body: { password: good.password }, ip: "10.6.6.7" })).json?.spec?.puzzles?.length === 1);
     check("spec can be removed", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: null } })).status === 200 && (await call("GET", `/api/videos/${id}`)).json?.interactive === false);
+
+    // ---------- public videos ----------
+    check("private video can't be watched without a password", (await call("GET", `/api/videos/${id}/watch`)).status === 404);
+    check("public toggle needs sign-in", (await call("PATCH", `/api/coach/videos/${id}`, { body: { public: true } })).status === 401);
+    check("coach can make a video public", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { public: true } })).status === 200);
+    check("feed marks it public", (await call("GET", "/api/videos")).json.videos.find((v: any) => v.id === id)?.public === true);
+    const pub = await call("GET", `/api/videos/${id}/watch`);
+    check("public video plays with no password", pub.status === 200 && (await fetch(pub.json.url)).status === 200);
+    check("unknown id is the same 404", (await call("GET", `/api/videos/zzzzzzzzzzzz/watch`)).status === 404);
+    check("coach list shows public", (await call("GET", "/api/coach/videos", { cookie })).json.videos.find((v: any) => v.id === id)?.public === true);
+    check("coach can make it private again", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { public: false } })).status === 200);
+    check("private again: watch is closed", (await call("GET", `/api/videos/${id}/watch`)).status === 404);
 
     // ---------- sign out ----------
     check("logout works", (await call("POST", "/api/coach/logout", { cookie })).status === 200);

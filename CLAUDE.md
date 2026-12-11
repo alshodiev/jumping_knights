@@ -35,3 +35,6 @@ Marketing site for the Jumping Knights chess academy (New York).
 - The spec holds the answers, so it is only returned by `/videos/:id/unlock` (right password) and `/coach/videos/:id/play`. The public feed only exposes an `interactive` flag.
 - Student player: `frontend/src/components/videos/LessonPlayer.tsx` (chess.js bundled, no CDN, no uploaded code runs). Progress is kept in the browser's localStorage only.
 - To import a saved single-file HTML lesson: `node backend/scripts/extract-artifact-lesson.mjs lesson.html out/` -> `out/lesson.mp4` + `out/lesson.json`. Upload the mp4 on /coach, then add the json as its lesson file.
+
+## Public videos
+- Coach can press "Make public / Make private" on any video (`VideoRec.public`). Public videos appear in the feed as playable cards for everyone; `GET /videos/:id/watch` returns the signed link (and lesson spec) only when `public` is true, and answers 404 otherwise. Private videos are unchanged: password required, guess limits apply.

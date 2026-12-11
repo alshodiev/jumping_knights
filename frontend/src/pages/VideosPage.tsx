@@ -47,7 +47,7 @@ export default function VideosPage() {
 
           <SectionHeading
             title="Videos"
-            subtitle="Lessons and tips from your coach. Each video is private. Ask your coach for its password."
+            subtitle="Lessons and tips from your coach. Some videos are open to everyone. Locked ones need a password from your coach."
           />
 
           {error && <p role="alert" className="text-center text-red-700">{error}</p>}

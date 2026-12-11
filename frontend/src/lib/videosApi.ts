@@ -27,14 +27,16 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
 }
 
 // ---------- public ----------
-export interface PublicVideo { id: string; createdAt: number; interactive?: boolean }
+export interface PublicVideo { id: string; createdAt: number; interactive?: boolean; public?: boolean }
 export const listVideos = () => request<{ videos: PublicVideo[] }>("/api/videos").then((r) => r.videos);
 export const getVideo = (id: string) => request<PublicVideo>(`/api/videos/${encodeURIComponent(id)}`);
+export const watchPublicVideo = (id: string) =>
+  request<{ url: string; expiresIn: number; spec: LessonSpec | null }>(`/api/videos/${encodeURIComponent(id)}/watch`);
 export const unlockVideo = (id: string, password: string) =>
   request<{ url: string; expiresIn: number; spec: LessonSpec | null }>(`/api/videos/${encodeURIComponent(id)}/unlock`, { method: "POST", body: { password } });
 
 // ---------- coach ----------
-export interface CoachVideo { id: string; note: string; createdAt: number; size: number; status: "uploading" | "ready"; puzzles?: number }
+export interface CoachVideo { id: string; note: string; createdAt: number; size: number; status: "uploading" | "ready"; puzzles?: number; public?: boolean }
 export interface UploadTarget { url: string; method: string; headers: Record<string, string> }
 
 export const coachMe = () => request<{ signedIn: boolean; configured: boolean }>("/api/coach/me");
@@ -44,7 +46,7 @@ export const coachList = () => request<{ videos: CoachVideo[] }>("/api/coach/vid
 export const coachCreate = (b: { note: string; password: string; size: number }) =>
   request<{ id: string; upload: UploadTarget }>("/api/coach/videos", { method: "POST", body: { ...b, contentType: "video/mp4" } });
 export const coachComplete = (id: string) => request<{ ok: true }>(`/api/coach/videos/${id}/complete`, { method: "POST" });
-export const coachPatch = (id: string, b: { note?: string; password?: string }) => request<{ ok: true }>(`/api/coach/videos/${id}`, { method: "PATCH", body: b });
+export const coachPatch = (id: string, b: { note?: string; password?: string; public?: boolean }) => request<{ ok: true }>(`/api/coach/videos/${id}`, { method: "PATCH", body: b });
 export const coachDelete = (id: string) => request<{ ok: true }>(`/api/coach/videos/${id}`, { method: "DELETE" });
 export const coachPlay = (id: string) => request<{ url: string; expiresIn: number; spec: LessonSpec | null }>(`/api/coach/videos/${id}/play`);
 export const coachSetSpec = (id: string, spec: LessonSpec | null) => request<{ ok: true; puzzles: number }>(`/api/coach/videos/${id}/spec`, { method: "PUT", body: { spec } });

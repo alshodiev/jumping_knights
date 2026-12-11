@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, Lock, Share2 } from "lucide-react";
+import { Check, Lock, Play, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import LessonPlayer from "@/components/videos/LessonPlayer";
 import type { LessonSpec } from "@/lib/lesson";
 import { copyText, formatPosted, watchLink } from "@/lib/format";
-import { coachPlay, unlockVideo, type PublicVideo } from "@/lib/videosApi";
+import { coachPlay, unlockVideo, watchPublicVideo, type PublicVideo } from "@/lib/videosApi";
 
 /**
  * A private video in the feed. Locked it shows only a grey box and the date posted.
@@ -40,6 +40,16 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
     }
   };
 
+  // Public video: no password, just load it
+  const watchPublic = async () => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { const r = await watchPublicVideo(video.id); setSrc(r.url); setSpec(r.spec); }
+    catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => { if (autoOpen && video.public && !src) void watchPublic(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [autoOpen, video.public]);
+
   // Signed-in coach: watch without typing the password
   const watchAsCoach = async () => {
     if (busy) return;
@@ -59,6 +69,7 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
   // The watch link lasts a limited time. If it runs out, ask for the password again.
   const onVideoError = () => {
     setSrc(null); setSpec(null);
+    if (video.public) { setError("This link has expired. Press play to keep watching."); return; }
     setOpen(true);
     setError("This link has expired. Enter the password again to keep watching.");
   };
@@ -69,6 +80,15 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
         <LessonPlayer src={src} spec={spec} lessonId={video.id} onExpired={onVideoError} />
       ) : src ? (
         <video src={src} controls autoPlay playsInline preload="auto" onError={onVideoError} className="block w-full aspect-video bg-black" />
+      ) : video.public ? (
+        <button
+          type="button" onClick={watchPublic} disabled={busy}
+          aria-label={`Public video posted ${posted}. Press to play.`}
+          className="flex w-full aspect-video flex-col items-center justify-center gap-2 bg-blue-900 text-white hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-900"
+        >
+          <Play className="h-12 w-12" aria-hidden />
+          <span className="text-sm font-medium">{busy ? "Loading…" : video.interactive ? "Play interactive lesson" : "Play video"}</span>
+        </button>
       ) : (
         <button
           type="button"
@@ -95,9 +115,10 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
           )}
         </div>
 
-        {!src && !open && <p className="mt-1 text-xs text-gray-400">Select to watch with a password.</p>}
+        {!src && !open && !video.public && <p className="mt-1 text-xs text-gray-400">Select to watch with a password.</p>}
+        {!src && video.public && error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
 
-        {!src && open && (
+        {!src && open && !video.public && (
           <form onSubmit={submit} className="mt-3 flex flex-col gap-2 sm:flex-row" noValidate>
             <label htmlFor={`pw-${video.id}`} className="sr-only">Password for this video</label>
             <Input
@@ -117,8 +138,8 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
             </Button>
           </form>
         )}
-        {!src && open && error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
-        {!src && coach && (
+        {!src && open && !video.public && error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
+        {!src && coach && !video.public && (
           <button type="button" onClick={watchAsCoach} disabled={busy} className="mt-2 text-sm text-blue-900 underline disabled:opacity-50">
             Watch without a password (coach)
           </button>

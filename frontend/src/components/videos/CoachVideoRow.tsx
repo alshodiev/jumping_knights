@@ -42,6 +42,7 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
       : await run(() => coachPatch(video.id, { password: value }), `New password set: ${value}`);
     if (ok) { setPanel(null); onChanged(); }
   };
+  const setPublic = async (on: boolean) => { if (await run(() => coachPatch(video.id, { public: on }), on ? "Now public: everyone can watch it in the feed." : "Now private: it needs its password again.")) onChanged(); };
   const remove = async () => { if (await run(() => coachDelete(video.id))) onChanged(); };
 
   return (
@@ -51,12 +52,14 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
           <p className="font-medium text-gray-900 break-words">{video.note || <span className="text-gray-400">No note</span>}</p>
           <p className="text-xs text-gray-500">
             {formatPosted(video.createdAt)} · {formatSize(video.size)}
+            {video.public && <span className="ml-2 rounded bg-green-100 px-1.5 py-0.5 text-green-800">Public</span>}
             {!!video.puzzles && <span className="ml-2 rounded bg-blue-100 px-1.5 py-0.5 text-blue-900">Interactive · {video.puzzles} puzzles</span>}
             {video.status === "uploading" && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">Unfinished upload</span>}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {video.status === "ready" && <Button size="sm" variant="outline" disabled={busy} onClick={watch}>Watch</Button>}
+          {video.status === "ready" && <Button size="sm" variant="outline" disabled={busy} onClick={() => setPublic(!video.public)}>{video.public ? "Make private" : "Make public"}</Button>}
           {video.status === "ready" && <Button size="sm" variant="outline" onClick={copyLink}>Copy link</Button>}
           {video.status === "ready" && <Button size="sm" variant="outline" disabled={busy} onClick={() => lessonPicker.current?.click()}>{video.puzzles ? "Replace lesson file" : "Add lesson file"}</Button>}
           {video.status === "ready" && !!video.puzzles && <Button size="sm" variant="outline" disabled={busy} onClick={removeLesson}>Remove lesson</Button>}
