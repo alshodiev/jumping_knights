@@ -21,6 +21,7 @@ interface VideoRec {
   key: string;
   status: "uploading" | "ready";
   pw: string;            // scrypt hash of this video's password (never leaves the server)
+  public?: boolean;      // true = shown to everyone in the feed with no password
   spec?: LessonSpec;     // present = interactive lesson (puzzles that pause the video)
 }
 interface Db { videos: VideoRec[] }
@@ -141,7 +142,7 @@ export function videoRouter(): Router {
     const d = await load(st);
     res.json({
       videos: [...d.videos].sort((a, b) => b.createdAt - a.createdAt)
-        .map(({ id, note, createdAt, size, status, spec }) => ({ id, note, createdAt, size, status, puzzles: spec?.puzzles.length ?? 0 })),
+        .map(({ id, note, createdAt, size, status, spec, public: isPublic }) => ({ id, note, createdAt, size, status, puzzles: spec?.puzzles.length ?? 0, public: Boolean(isPublic) })),
     });
   }));
 
@@ -179,8 +180,8 @@ export function videoRouter(): Router {
 
   r.patch("/coach/videos/:id", requireCoach, wrap(async (req, res) => {
     const st = storageOr503(res); if (!st) return;
-    const body = z.object({ note: z.string().trim().max(200).optional(), password: passwordSchema.optional() })
-      .refine((b) => b.note !== undefined || b.password !== undefined, "Nothing to change.").safeParse(req.body);
+    const body = z.object({ note: z.string().trim().max(200).optional(), password: passwordSchema.optional(), public: z.boolean().optional() })
+      .refine((b) => b.note !== undefined || b.password !== undefined || b.public !== undefined, "Nothing to change.").safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: body.error.issues[0]?.message ?? "Invalid change." });
     if (!(await load(st)).videos.some((v) => v.id === idOf(req))) return void res.status(404).json({ error: "No such video." });
     const pw = body.data.password ? await hashPassword(body.data.password) : undefined;
@@ -189,6 +190,7 @@ export function videoRouter(): Router {
       if (!v) return;
       if (body.data.note !== undefined) v.note = body.data.note;
       if (pw) v.pw = pw;
+      if (body.data.public !== undefined) { if (body.data.public) v.public = true; else delete v.public; }
     });
     res.json({ ok: true });
   }));
@@ -238,7 +240,7 @@ export function videoRouter(): Router {
     const d = await load(st);
     res.json({
       videos: d.videos.filter((v) => v.status === "ready").sort((a, b) => b.createdAt - a.createdAt)
-        .map((v) => ({ id: v.id, createdAt: v.createdAt, interactive: Boolean(v.spec) })),
+        .map((v) => ({ id: v.id, createdAt: v.createdAt, interactive: Boolean(v.spec), public: Boolean(v.public) })),
     });
   }));
 
@@ -246,7 +248,15 @@ export function videoRouter(): Router {
     const st = getStorage();
     const rec = st ? (await load(st)).videos.find((v) => v.id === idOf(req) && v.status === "ready") : undefined;
     if (!rec) return void res.status(404).json({ error: "This video isn't available." });
-    res.json({ id: rec.id, createdAt: rec.createdAt, interactive: Boolean(rec.spec) });
+    res.json({ id: rec.id, createdAt: rec.createdAt, interactive: Boolean(rec.spec), public: Boolean(rec.public) });
+  }));
+
+  // ---- public videos: no password, but only for videos the coach made public ----
+  r.get("/videos/:id/watch", publicLimiter, wrap(async (req, res) => {
+    const st = getStorage();
+    const rec = st ? (await load(st)).videos.find((v) => v.id === idOf(req).slice(0, 40) && v.status === "ready" && v.public) : undefined;
+    if (!rec || !st) return void res.status(404).json({ error: "This video isn't public." }); // same answer for private and missing
+    res.json({ url: await st.readUrl(rec.key, config.videoLinkTtlSeconds), expiresIn: config.videoLinkTtlSeconds, spec: rec.spec ?? null });
   }));
 
   // ---- public: password -> short-lived watch link ----
