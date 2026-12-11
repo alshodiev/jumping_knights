@@ -8,10 +8,13 @@ export interface LessonPuzzle {
   answers: string[];
   hint?: string;
   explanation?: string;
+  last?: string;
 }
 export interface LessonSpec {
   version: 1;
   title?: string;
+  board?: { left: number; top: number; size: number };
+  orientation?: "white" | "black";
   chapters: { t: number; name: string }[];
   puzzles: LessonPuzzle[];
 }

@@ -1,187 +1,390 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Chess, type Square } from "chess.js";
-import { Maximize2, Check, Star } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { judge, loadSolved, saveSolved, type LessonSpec } from "@/lib/lesson";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as RPointerEvent } from "react";
+import { Chess, type PieceSymbol, type Square } from "chess.js";
+import { Check, Maximize2, Star } from "lucide-react";
+import { judge, loadSolved, saveSolved, type LessonPuzzle, type LessonSpec } from "@/lib/lesson";
+
+// The 12 piece pictures (same ones the original lesson used)
+const PIECE_URLS = Object.fromEntries(
+  Object.entries(import.meta.glob("@/assets/pieces/*.svg", { eager: true, query: "?url", import: "default" }) as Record<string, string>)
+    .map(([path, url]) => [path.split("/").pop()!.replace(".svg", ""), url]),
+) as Record<string, string>;
+const pieceKey = (p: { color: string; type: string }) => p.color + p.type.toUpperCase();
 
 const FILES = "abcdefgh";
-const GLYPH: Record<string, string> = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+const LT = "#fff6dc", DK = "#56a0e8", ORANGE = "#ff8a1e";
+const DEFAULT_BOARD = { left: 27.083, top: 5.833, size: 45.833 }; // centred on a 16:9 frame
 const fmt = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+const PN: Record<string, string> = { n: "knight", b: "bishop", r: "rook", q: "queen", k: "king", p: "pawn" };
+const cleanTyped = (s: string) => s.toLowerCase().replace(/[\s\-+#!?.,:]/g, "").replace(/0/g, "o").replace(/takes|captures|to/g, "");
+
+let ac: AudioContext | null = null;
+function beep(ok: boolean) {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    ac = ac ?? new Ctx();
+    (ok ? [523, 659, 784, 1047] : [300, 220]).forEach((f, n) => {
+      const o = ac!.createOscillator(), g = ac!.createGain();
+      o.frequency.value = f; o.type = ok ? "sine" : "square";
+      const t0 = ac!.currentTime + n * (ok ? 0.09 : 0.14);
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(ok ? 0.22 : 0.08, t0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3);
+      o.connect(g).connect(ac!.destination); o.start(t0); o.stop(t0 + 0.32);
+    });
+  } catch { /* no sound is fine */ }
+}
+
+/** from/to of a puzzle's first accepted answer (used for the hint glow and arrow) */
+function answerSquares(p: LessonPuzzle): { from: Square; to: Square } | null {
+  try { const m = new Chess(p.fen).move(p.answers[0].replace(/^\d+\s*\.+\s*/, "").replace(/[+#!?]+$/g, "")); return { from: m.from, to: m.to }; } catch { return null; }
+}
+
+interface DragState { id: number; from: Square; x0: number; y0: number; x: number; y: number; moved: boolean; size: number; key: string }
 
 /**
- * Plays a video and stops it at each puzzle's time. The student must find the move
- * on a pop-up board before the video continues. Data-only: everything comes from `spec`.
+ * Plays the lesson video and stops it at each puzzle. The playable board sits exactly on the
+ * chessboard the video itself shows, so the child moves the pieces on the board they see.
+ * Drag, tap-then-tap and typed moves all work. Everything comes from `spec` (data only).
  */
 export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: string; spec: LessonSpec; lessonId: string; onExpired: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
-  const typed = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const boardEl = useRef<HTMLDivElement>(null);
+  const puzzles = spec.puzzles;
+
   const [solved, setSolved] = useState<number[]>(() => loadSolved(lessonId));
   const [active, setActive] = useState<number | null>(null);
-  const [selected, setSelected] = useState<Square | null>(null);
-  const [misses, setMisses] = useState(0);
-  const [message, setMessage] = useState("");
-  const [good, setGood] = useState(false);
-  const [text, setText] = useState("");
+  const [fen, setFen] = useState<string>(puzzles[0].fen);
+  const [sel, setSel] = useState<Square | null>(null);
+  const [wrong, setWrong] = useState<[Square, Square] | null>(null);
+  const [good, setGood] = useState<[Square, Square] | null>(null);
+  const [tries, setTries] = useState(0);
+  const [say, setSay] = useState<{ text: string; kind: "ask" | "ok" | "bad" | "" }>({ text: "", kind: "" });
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [typed, setTyped] = useState("");
+  const [narrow, setNarrow] = useState(false);
+  const [fs, setFs] = useState(false);
+  const [shake, setShake] = useState(0);
+  const dragRef = useRef<DragState | null>(null);
+  dragRef.current = drag;
 
-  const puzzles = spec.puzzles;
-  const next = puzzles.findIndex((_, i) => !solved.includes(i)); // first puzzle not solved yet; -1 = lesson finished
+  const next = puzzles.findIndex((_, i) => !solved.includes(i));
   const done = next === -1;
+  const p = active !== null ? puzzles[active] : null;
+  const isSolved = active !== null && solved.includes(active);
+  const board = spec.board ?? DEFAULT_BOARD;
+  const turn = useMemo(() => new Chess(p?.fen ?? puzzles[0].fen).turn(), [p, puzzles]);
+  const bottom = spec.orientation ?? (turn === "b" ? "black" : "white");
 
-  const open = useCallback((i: number) => {
-    const v = video.current; if (!v) return;
-    v.pause();
-    if (Math.abs(v.currentTime - puzzles[i].pause_at) > 0.05) v.currentTime = puzzles[i].pause_at;
-    setActive(i); setSelected(null); setMisses(0); setMessage(""); setGood(false); setText("");
+  // ---- the unit: 1% of the video width, so everything scales with the video ----
+  useEffect(() => {
+    const el = box.current; if (!el) return;
+    const measure = () => setNarrow(el.getBoundingClientRect().width < 640);
+    measure();
+    const ro = new ResizeObserver(measure); ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    const on = () => setFs(document.fullscreenElement === wrap.current);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, []);
+
+  // ---- puzzle flow ----
+  const clearDrag = useCallback(() => setDrag(null), []);
+  const startPuzzle = useCallback((i: number) => {
+    const pz = puzzles[i];
+    setActive(i); setFen(pz.fen); setSel(null); setWrong(null); setGood(null); setTries(0); setTyped(""); setDrag(null);
+    setSay({ text: `Puzzle ${i + 1}: ${pz.prompt}`, kind: "ask" });
   }, [puzzles]);
 
-  // Stop at the next unsolved puzzle; pull back anyone who skips past it
-  const onTime = () => {
-    const v = video.current; if (!v || active !== null || next === -1) return;
-    const p = puzzles[next];
-    if (v.currentTime >= p.pause_at - 0.05) open(next);
-  };
-  const onSeeking = () => {
-    const v = video.current; if (!v || next === -1) return;
-    if (v.currentTime > puzzles[next].pause_at + 0.3) open(next);
-  };
-  // A paused overlay must not be able to resume by keyboard / controls
-  const onPlay = () => { if (active !== null) video.current?.pause(); };
+  const guard = useCallback(() => {
+    const v = video.current; if (!v) return;
+    const i = puzzles.findIndex((pz, k) => !solved.includes(k) && pz.pause_at <= v.currentTime + 0.04);
+    if (i < 0) return;
+    if (!v.paused) v.pause();
+    if (v.currentTime > puzzles[i].pause_at + 0.3) v.currentTime = puzzles[i].pause_at;
+    if (active !== i) startPuzzle(i);
+  }, [puzzles, solved, active, startPuzzle]);
 
-  const game = useMemo(() => (active === null ? null : new Chess(puzzles[active].fen)), [active, puzzles]);
-  const turn = game?.turn() ?? "w";
-  const flipped = turn === "b"; // the student's side is at the bottom
+  useEffect(() => {
+    const v = video.current; if (!v) return;
+    let raf = 0;
+    const tick = () => { guard(); if (!v.paused) raf = requestAnimationFrame(tick); };
+    const onPlayEv = () => { if (active !== null && !isSolved) { v.pause(); return; } raf = requestAnimationFrame(tick); };
+    const onSeek = () => {
+      if (active !== null && !isSolved && v.currentTime < puzzles[active].pause_at - 0.15) { setActive(null); setDrag(null); }
+      guard();
+    };
+    v.addEventListener("play", onPlayEv); v.addEventListener("seeking", onSeek); v.addEventListener("timeupdate", guard);
+    return () => { cancelAnimationFrame(raf); v.removeEventListener("play", onPlayEv); v.removeEventListener("seeking", onSeek); v.removeEventListener("timeupdate", guard); };
+  }, [guard, active, isSolved, puzzles]);
 
-  const finishPuzzle = (i: number) => {
-    setGood(true);
-    const p = puzzles[i];
-    setMessage(p.explanation ? `Yes! ${p.explanation}` : "Yes! That's the move.");
-    window.setTimeout(() => {
-      const ns = solved.includes(i) ? solved : [...solved, i];
+  const tryMove = (from: Square, to: Square) => {
+    if (active === null || p === null || isSolved || wrong) return;
+    setDrag(null); setSel(null);
+    const r = judge(p, { from, to });
+    if (!r) { setShake((n) => n + 1); setSay({ text: "That piece can't go there. Try another move!", kind: "bad" }); return; }
+    const g = new Chess(p.fen); g.move({ from, to, promotion: "q" }); setFen(g.fen());
+    if (r.correct) {
+      const ns = solved.includes(active) ? solved : [...solved, active];
       setSolved(ns); saveSolved(lessonId, ns);
-      setActive(null);
-      const v = video.current;
-      if (v) { v.currentTime = p.resume_at ?? p.pause_at; if (ns.length < puzzles.length) void v.play().catch(() => undefined); }
-    }, 1400);
-  };
-
-  const attempt = (input: { san?: string; from?: string; to?: string }) => {
-    if (active === null || good) return;
-    const r = judge(puzzles[active], input);
-    if (!r) { setMessage(input.san ? "That isn't a legal move here. Try again." : ""); setSelected(null); return; }
-    if (r.correct) { finishPuzzle(active); return; }
-    setMisses((m) => m + 1); setSelected(null);
-    setMessage(`${r.san} isn't it. Look again!`);
-  };
-
-  const squareClick = (sq: Square) => {
-    if (!game || good) return;
-    const piece = game.get(sq);
-    if (selected && selected !== sq) {
-      if (piece && piece.color === turn) { setSelected(sq); return; }
-      attempt({ from: selected, to: sq }); return;
+      setGood([from, to]);
+      setSay({ text: `Yes! ${p.answers[0]} is right. ${p.explanation ?? "Super job!"}`, kind: "ok" });
+      beep(true);
+    } else {
+      const t = tries + 1;
+      setTries(t); setWrong([from, to]); beep(false);
+      setSay({ text: t >= 4 ? "Not quite. Take it back and follow the green arrow!" : t >= 2 ? "Not quite. Take it back. Hint: the glowing piece moves!" : "Not quite! Take it back and try again.", kind: "bad" });
     }
-    setSelected(piece && piece.color === turn ? sq : null);
+  };
+  const takeBack = () => {
+    if (!wrong || !p || active === null) return;
+    setWrong(null); setFen(p.fen);
+    setSay({ text: `Puzzle ${active + 1}: ${p.prompt}`, kind: "ask" });
+  };
+  const keepWatching = () => {
+    const v = video.current; const i = active;
+    setActive(null); setGood(null); setWrong(null); setSel(null);
+    setSay({ text: "Great! Keep watching. I'll stop again at the next puzzle.", kind: "" });
+    if (v && i !== null) {
+      const t = puzzles[i].resume_at;
+      if (t !== undefined && v.currentTime < t) v.currentTime = t;
+      if (!(solved.length >= puzzles.length)) void v.play().catch(() => undefined);
+    }
   };
 
-  const submitText = (e: FormEvent) => { e.preventDefault(); if (text.trim()) { attempt({ san: text }); setText(""); } };
+  // ---- typed moves ----
+  const submitTyped = (e: FormEvent) => {
+    e.preventDefault();
+    if (active === null || p === null || isSolved) return;
+    if (wrong) { setSay({ text: 'Press "Take back" first, then try again.', kind: "bad" }); return; }
+    const raw = typed.trim(); if (!raw) return;
+    const want = cleanTyped(raw);
+    const hits = new Chess(p.fen).moves({ verbose: true }).filter((m) => {
+      const forms = [m.san, m.san.replace("x", ""), m.from + m.to, PN[m.piece] + m.to, PN[m.piece] + m.from + m.to];
+      if (m.flags.includes("k")) forms.push("castle", "castles", "castlekingside", "oo", "shortcastle");
+      if (m.flags.includes("q")) forms.push("castlequeenside", "ooo", "longcastle");
+      return forms.some((f) => cleanTyped(f) === want);
+    });
+    if (!hits.length) { setSay({ text: `I don't know the move "${raw}" here. Try like Nxe4 or Bc5.`, kind: "bad" }); return; }
+    if (hits.length > 1) { setSay({ text: "Two pieces can do that. Write it like Nxe4, or drag the piece.", kind: "bad" }); return; }
+    setTyped(""); tryMove(hits[0].from, hits[0].to);
+  };
 
-  useEffect(() => { if (active !== null) typed.current?.focus({ preventScroll: true }); }, [active]);
+  // ---- drag and tap on the board ----
+  const squareAt = (x: number, y: number): Square | null => {
+    const el = document.elementFromPoint(x, y)?.closest("[data-sq]") as HTMLElement | null;
+    return (el?.dataset.sq as Square) ?? null;
+  };
+  const mine = (sq: Square) => { const pc = new Chess(fen).get(sq); return pc && pc.color === turn ? pc : null; };
+
+  const onDown = (ev: RPointerEvent) => {
+    const d0 = dragRef.current;
+    if (d0 && ev.pointerId !== d0.id) { ev.preventDefault(); return; } // a second finger while the first is moving
+    if (active === null || isSolved || wrong) return;
+    const sq = squareAt(ev.clientX, ev.clientY); if (!sq) return;
+    if (sel && sel !== sq && !mine(sq)) { tryMove(sel, sq); return; }
+    const pc = mine(sq);
+    if (!pc) { setSel(null); return; }
+    ev.preventDefault();
+    setSel(sq);
+    const size = (document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-sq]") as HTMLElement).getBoundingClientRect().width;
+    setDrag({ id: ev.pointerId, from: sq, x0: ev.clientX, y0: ev.clientY, x: ev.clientX, y: ev.clientY, moved: false, size, key: pieceKey(pc) });
+    try { boardEl.current?.setPointerCapture(ev.pointerId); } catch { /* ok */ }
+  };
+  useEffect(() => {
+    if (!drag) return;
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== drag.id) return;
+      setDrag((d) => d && (d.moved || Math.hypot(ev.clientX - d.x0, ev.clientY - d.y0) >= 6 ? { ...d, x: ev.clientX, y: ev.clientY, moved: true } : { ...d, x: ev.clientX, y: ev.clientY }));
+    };
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== drag.id) return;
+      const d = drag; setDrag(null);
+      if (!d.moved) return;
+      const to = squareAt(ev.type === "pointercancel" ? d.x : ev.clientX, ev.type === "pointercancel" ? d.y : ev.clientY);
+      if (to && to !== d.from) tryMove(d.from, to); else setSel(null);
+    };
+    const bail = () => setDrag(null);
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", bail);
+    const stale = window.setTimeout(bail, 6000); // a drag left hanging is dropped
+    return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); window.removeEventListener("blur", bail); window.clearTimeout(stale); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drag?.id, drag?.moved]);
+
+  // ---- board model ----
+  const pos = useMemo(() => new Chess(fen), [fen]);
+  const squares: Square[] = useMemo(() => {
+    const out: Square[] = [];
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+      const file = bottom === "white" ? c : 7 - c, rank = bottom === "white" ? 7 - r : r;
+      out.push(`${FILES[file]}${rank + 1}` as Square);
+    }
+    return out;
+  }, [bottom]);
+  const dots = useMemo(() => (sel && !wrong ? new Set(pos.moves({ square: sel, verbose: true }).map((m) => m.to)) : new Set<string>()), [sel, pos, wrong]);
+  const hl = p?.last && !wrong && !good ? [p.last.slice(0, 2), p.last.slice(2, 4)] : [];
+  const ans = p ? answerSquares(p) : null;
+  const hint = tries >= 2 && wrong === null && ans && !isSolved ? ans.from : null;
+  const arrow = tries >= 4 && wrong === null && ans && !isSolved ? ans : null;
+  const center = (s: Square) => { const i = squares.indexOf(s); return [(i % 8) + 0.5, Math.floor(i / 8) + 0.5]; };
 
   const goFullscreen = () => { const el = wrap.current; if (!el) return; if (document.fullscreenElement) void document.exitFullscreen(); else void el.requestFullscreen?.(); };
+  const jump = (t: number) => { const v = video.current; if (!v) return; v.currentTime = done ? t : Math.min(t, puzzles[next].pause_at); };
+  const asking = p !== null;
 
-  const jump = (t: number) => { const v = video.current; if (!v) return; const limit = done ? Infinity : puzzles[next].pause_at; v.currentTime = Math.min(t, limit); };
-
-  const board = useMemo(() => {
-    if (!game) return [];
-    const rows = [] as { sq: Square; piece: { type: string; color: string } | null; dark: boolean }[][];
-    for (let r = 0; r < 8; r++) {
-      const row = [];
-      for (let c = 0; c < 8; c++) {
-        const file = flipped ? 7 - c : c, rank = flipped ? r : 7 - r;
-        const sq = `${FILES[file]}${rank + 1}` as Square;
-        row.push({ sq, piece: game.get(sq) ?? null, dark: (file + rank) % 2 === 0 });
-      }
-      rows.push(row);
-    }
-    return rows;
-  }, [game, flipped]);
-
-  const p = active !== null ? puzzles[active] : null;
-
+  const U = (n: number) => `calc(var(--u) * ${n})`;
+  const boxStyle: CSSProperties = { ["--u" as string]: "1%", width: fs ? "min(100vw, 177.77vh)" : "100%" };
+  // --u must be a length: 1% of the box width, measured in px by the browser through `width`
   return (
     <div>
-      <div ref={wrap} className="relative bg-black">
-        <video
-          ref={video} src={src} controls controlsList="nofullscreen" playsInline preload="auto"
-          onTimeUpdate={onTime} onSeeking={onSeeking} onPlay={onPlay} onError={onExpired}
-          className="block w-full aspect-video bg-black"
-        />
-        <button type="button" onClick={goFullscreen} aria-label="Full screen" className="absolute right-2 top-2 rounded bg-black/60 p-2 text-white hover:bg-black/80">
-          <Maximize2 className="h-4 w-4" aria-hidden />
-        </button>
+      <div ref={wrap} className={fs ? "flex h-screen w-screen items-center justify-center bg-black" : "bg-black"}>
+        <div ref={box} className="relative mx-auto" style={{ width: boxStyle.width }}>
+          <Units>
+            <video
+              ref={video} src={src} controls controlsList="nofullscreen" playsInline preload="auto" onError={onExpired}
+              className="block w-full aspect-video bg-black"
+            />
+            <button type="button" onClick={goFullscreen} aria-label="Full screen" className="absolute right-2 top-2 z-10 rounded bg-black/60 p-2 text-white hover:bg-black/80">
+              <Maximize2 className="h-4 w-4" aria-hidden />
+            </button>
+            {asking && narrow && <div aria-hidden style={{ height: `calc(${U(43.75)} + 66px)` }} />}
 
-        {p && game && (
-          <div role="dialog" aria-label={`Puzzle ${active! + 1} of ${puzzles.length}`} className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/90 p-2 text-white">
-            <p className="text-center text-sm sm:text-base font-semibold" aria-live="polite">{p.prompt}</p>
-            <div className="grid aspect-square h-[58%] max-h-[420px] min-h-[150px] grid-cols-8 overflow-hidden rounded border-2 border-amber-200/60" role="group" aria-label="Chess board">
-              {board.flat().map(({ sq, piece, dark }) => (
-                <button
-                  key={sq} type="button" onClick={() => squareClick(sq)}
-                  aria-label={`${sq}${piece ? ` ${piece.color === "w" ? "white" : "black"} ${({ k: "king", q: "queen", r: "rook", b: "bishop", n: "knight", p: "pawn" } as Record<string, string>)[piece.type]}` : ""}`}
-                  aria-pressed={selected === sq}
-                  className={`flex items-center justify-center leading-none ${dark ? "bg-emerald-700" : "bg-amber-100"} ${selected === sq ? "ring-4 ring-inset ring-yellow-400" : ""}`}
-                  style={{ fontSize: "min(5.2vw, 30px)" }}
+            {asking && (
+              <>
+                {/* the question card (wide screens) */}
+                {!narrow && (
+                  <div className="absolute z-[6] flex flex-col justify-center text-center font-bold" style={{ left: U(1.2), top: U(5.83), width: U(24.4), height: U(45.83), background: "#fffdf5", border: `${U(0.4)} solid ${ORANGE}`, borderRadius: U(1.4), padding: U(0.9), color: "#1d2f5c", fontSize: `clamp(11px, ${U(1.6)}, 22px)` }}>
+                    {p!.prompt}
+                  </div>
+                )}
+                {!narrow && (
+                  <div className="absolute z-[6] flex items-center justify-center font-extrabold text-white" style={{ left: U(board.left), top: U(0.73), width: U(board.size), height: U(3.54), borderRadius: 999, background: ORANGE, fontSize: `clamp(11px, ${U(1.9)}, 26px)`, boxShadow: `0 0 0 ${U(0.3)} #fff` }}>
+                    Your turn! Move on the board
+                  </div>
+                )}
+
+                {/* the playable board, exactly over the video's own board */}
+                <div
+                  className="jk-rise absolute z-[6]"
+                  style={narrow ? { left: 0, top: 0, width: U(100), height: U(100) } : { left: U(board.left), top: U(board.top), width: U(board.size), height: U(board.size) }}
                 >
-                  {piece && (
-                    <span style={{ color: piece.color === "w" ? "#fff" : "#111", textShadow: piece.color === "w" ? "0 0 2px #000,0 0 2px #000,0 0 2px #000" : "0 0 1px #fff" }}>{GLYPH[piece.type]}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-            <form onSubmit={submitText} className="flex w-full max-w-sm items-center gap-2">
-              <label htmlFor={`mv-${lessonId}`} className="sr-only">Type your move, for example Nxe4</label>
-              <Input id={`mv-${lessonId}`} ref={typed} value={text} onChange={(e) => setText(e.target.value)} placeholder="Or type it: Nxe4" autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={12} className="h-9 bg-white text-slate-900" disabled={good} />
-              <Button type="submit" size="sm" disabled={good || !text.trim()} className="bg-amber-500 text-slate-900 hover:bg-amber-400">Go</Button>
-            </form>
-            <p role="status" aria-live="polite" className={`min-h-5 text-center text-sm ${good ? "text-green-300" : "text-amber-200"}`}>
-              {message || (misses >= 2 && p.hint ? `Hint: ${p.hint}` : "")}
-            </p>
-            {misses >= 4 && !good && <p className="text-xs text-slate-300">Stuck? One accepted answer is {p.answers[0]}.</p>}
-          </div>
-        )}
+                  <div
+                    key={shake} ref={boardEl} role="grid" aria-label="Chessboard: make your move" onPointerDown={onDown}
+                    className={`jk-halo grid h-full w-full select-none ${shake ? "jk-shake" : ""}`}
+                    style={{ gridTemplateColumns: "repeat(8, 1fr)", touchAction: "none", position: "relative", ["--u" as string]: "inherit" }}
+                  >
+                    {squares.map((sq, i) => {
+                      const dark = (FILES.indexOf(sq[0]) + Number(sq[1]) - 1) % 2 === 0;
+                      const pc = pos.get(sq);
+                      const overlay = wrong?.includes(sq) ? "rgba(229,56,75,.55)" : good?.includes(sq) ? "rgba(34,169,90,.55)" : sel === sq ? "rgba(255,190,40,.7)" : hl.includes(sq) ? "rgba(255,222,60,.55)" : null;
+                      return (
+                        <div key={sq} data-sq={sq} role="gridcell" aria-label={sq} className="relative cursor-pointer" style={{ background: dark ? DK : LT }}>
+                          {overlay && <div className="absolute inset-0" style={{ background: overlay }} />}
+                          {hint === sq && <div className="jk-glow absolute" style={{ inset: "6%", borderRadius: "50%", boxShadow: "0 0 0 3px #22a95a, 0 0 14px 4px rgba(34,169,90,.85)", zIndex: 2 }} />}
+                          {dots.has(sq) && <div className="absolute" style={{ left: "36%", top: "36%", width: "28%", height: "28%", borderRadius: "50%", background: "rgba(20,40,80,.3)", zIndex: 2 }} />}
+                          {pc && <img src={PIECE_URLS[pieceKey(pc)]} alt="" draggable={false} className="absolute inset-0 h-full w-full" style={{ zIndex: 1, opacity: drag?.moved && drag.from === sq ? 0.25 : 1 }} />}
+                          {i % 8 === 0 && <span className="pointer-events-none absolute z-[3] font-bold" style={{ left: "4%", top: "1%", fontSize: "clamp(7px, 1.1vw, 13px)", color: dark ? LT : DK }}>{sq[1]}</span>}
+                          {i >= 56 && <span className="pointer-events-none absolute z-[3] font-bold" style={{ right: "4%", bottom: 0, fontSize: "clamp(7px, 1.1vw, 13px)", color: dark ? LT : DK }}>{sq[0]}</span>}
+                        </div>
+                      );
+                    })}
+                    {arrow && (
+                      <svg className="pointer-events-none absolute inset-0 z-[4]" viewBox="0 0 8 8" aria-hidden>
+                        <defs><marker id="jk-ah" markerWidth="3" markerHeight="3" refX="1.6" refY="1.5" orient="auto"><path d="M0,0 L3,1.5 L0,3z" fill="#22a95a" /></marker></defs>
+                        <line x1={center(arrow.from)[0]} y1={center(arrow.from)[1]} x2={center(arrow.to)[0]} y2={center(arrow.to)[1]} stroke="#22a95a" strokeWidth=".22" strokeLinecap="round" markerEnd="url(#jk-ah)" opacity=".9" />
+                      </svg>
+                    )}
+                  </div>
+                </div>
+
+                {/* message and buttons */}
+                <div
+                  role="status" aria-live="polite"
+                  className="absolute z-[6] flex font-bold"
+                  style={narrow
+                    ? { left: 0, top: U(100), width: "100%", height: 66, flexDirection: "row", alignItems: "center", gap: 8, background: "#fff", borderTop: `3px solid ${ORANGE}`, padding: "8px 10px", color: "#1d2f5c" }
+                    : { left: U(75.8), top: U(32), width: U(22.1), flexDirection: "column", gap: U(0.6), background: "#fff", border: `${U(0.4)} solid ${ORANGE}`, borderRadius: U(1.4), padding: U(1), color: "#1d2f5c" }}
+                >
+                  <p style={{ margin: 0, flex: narrow ? 1 : undefined, fontSize: narrow ? 13 : `clamp(10px, ${U(1.25)}, 18px)`, lineHeight: 1.25, color: say.kind === "bad" ? "#c4243a" : say.kind === "ok" ? "#14803f" : undefined }}>{say.text}</p>
+                  {wrong && <PuzzleButton narrow={narrow} onClick={takeBack}>Take back</PuzzleButton>}
+                  {isSolved && <PuzzleButton narrow={narrow} onClick={keepWatching}>Keep watching</PuzzleButton>}
+                </div>
+              </>
+            )}
+          </Units>
+
+          {drag?.moved && (
+            <img src={PIECE_URLS[drag.key]} alt="" draggable={false} className="pointer-events-none fixed z-[99]"
+              style={{ left: drag.x - drag.size * 0.57, top: drag.y - drag.size * 0.57, width: drag.size * 1.15, height: drag.size * 1.15, filter: "drop-shadow(0 6px 8px rgba(0,0,0,.35))" }} />
+          )}
+        </div>
       </div>
 
+      <style>{`
+        .jk-rise{animation:jkrise .45s cubic-bezier(.2,1.4,.4,1)}
+        @keyframes jkrise{from{transform:scale(.85);opacity:0}to{transform:scale(1);opacity:1}}
+        .jk-halo{box-shadow:0 0 0 4px ${ORANGE},0 0 24px 6px rgba(255,138,30,.75);animation:jkhalo 1.1s ease-in-out infinite alternate}
+        @keyframes jkhalo{from{box-shadow:0 0 0 4px ${ORANGE},0 0 12px 2px rgba(255,138,30,.5)}to{box-shadow:0 0 0 4px ${ORANGE},0 0 30px 10px rgba(255,138,30,.85)}}
+        .jk-glow{animation:jkglow 1s ease-in-out infinite alternate}@keyframes jkglow{from{opacity:.5}to{opacity:1}}
+        .jk-shake{animation:jkshake .35s}@keyframes jkshake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+        @media (prefers-reduced-motion:reduce){.jk-rise,.jk-halo,.jk-glow,.jk-shake{animation:none}}
+      `}</style>
+
       <div className="space-y-3 px-4 py-3">
+        <form onSubmit={submitTyped} className="flex items-center gap-2">
+          <label htmlFor={`mv-${lessonId}`} className="text-sm text-gray-600 whitespace-nowrap">Or type your move:</label>
+          <input
+            id={`mv-${lessonId}`} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Nxe4, Bc5, O-O" autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={30}
+            disabled={!asking || isSolved} className="h-9 min-w-0 flex-1 rounded border border-gray-300 px-2 text-sm disabled:bg-gray-100"
+          />
+          <button type="submit" disabled={!asking || isSolved || !typed.trim()} className="h-9 rounded bg-blue-900 px-4 text-sm font-semibold text-white disabled:opacity-40">Go</button>
+        </form>
+
         <div className="flex flex-wrap items-center gap-1" aria-label={`Puzzle stars: ${solved.length} of ${puzzles.length}`}>
           <Star className="h-4 w-4 text-amber-500" aria-hidden />
           {puzzles.map((pz, i) => (
-            <button
-              key={i} type="button" disabled={!solved.includes(i)} onClick={() => jump(pz.pause_at)}
+            <button key={i} type="button" disabled={!solved.includes(i)} onClick={() => jump(pz.pause_at)}
               aria-label={`Puzzle ${i + 1}, ${fmt(pz.pause_at)}${solved.includes(i) ? ", solved" : ", locked"}`}
-              className={`h-6 min-w-6 rounded px-1 text-xs ${solved.includes(i) ? "bg-amber-400 text-slate-900" : "bg-gray-200 text-gray-500"}`}
-            >{i + 1}</button>
+              className={`h-6 min-w-6 rounded px-1 text-xs ${solved.includes(i) ? "bg-amber-400 text-slate-900" : "bg-gray-200 text-gray-500"}`}>{i + 1}</button>
           ))}
           <span className="ml-2 text-xs text-gray-600">{solved.length}/{puzzles.length}</span>
         </div>
-        {done && <p role="status" className="flex items-center gap-1 text-sm text-green-700"><Check className="h-4 w-4" aria-hidden /> Lesson complete! You can jump anywhere now.</p>}
+        {done && <p role="status" className="flex items-center gap-1 text-sm text-green-700"><Check className="h-4 w-4" aria-hidden /> You finished the whole lesson! Now you can watch any chapter again.</p>}
         {spec.chapters.length > 0 && (
           <ul className="flex flex-wrap gap-2">
             {spec.chapters.map((c) => {
               const locked = !done && next !== -1 && c.t > puzzles[next].pause_at;
               return (
-                <li key={c.t}>
-                  <button type="button" disabled={locked} onClick={() => jump(c.t)} className="rounded border border-gray-300 px-2 py-1 text-xs text-blue-900 hover:bg-gray-50 disabled:opacity-40">
-                    {fmt(c.t)} {c.name}
-                  </button>
-                </li>
+                <li key={c.t}><button type="button" disabled={locked} onClick={() => jump(c.t)} className="rounded border border-gray-300 px-2 py-1 text-xs text-blue-900 hover:bg-gray-50 disabled:opacity-40">{fmt(c.t)} {c.name}</button></li>
               );
             })}
           </ul>
         )}
-        {solved.length > 0 && !done && <button type="button" className="text-xs text-gray-500 underline" onClick={() => { setSolved([]); saveSolved(lessonId, []); const v = video.current; if (v) v.currentTime = 0; }}>Start over</button>}
+        {solved.length > 0 && !done && <button type="button" className="text-xs text-gray-500 underline" onClick={() => { setSolved([]); saveSolved(lessonId, []); clearDrag(); setActive(null); const v = video.current; if (v) v.currentTime = 0; }}>Start over</button>}
       </div>
     </div>
+  );
+}
+
+/** Sets --u to 1% of the box's width in pixels, so sizes written as `calc(var(--u) * N)` scale with the video. */
+function Units({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current; if (!el) return;
+    const set = () => el.style.setProperty("--u", `${el.getBoundingClientRect().width / 100}px`);
+    set();
+    const ro = new ResizeObserver(set); ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return <div ref={ref} className="relative" style={{ ["--u" as string]: "9.6px" }}>{children}</div>;
+}
+
+function PuzzleButton({ narrow, onClick, children }: { narrow: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className="rounded-full font-extrabold text-white" style={{ background: ORANGE, padding: narrow ? "6px 12px" : "calc(var(--u) * .5) calc(var(--u) * .8)", minHeight: narrow ? 44 : 0, fontSize: narrow ? 14 : "clamp(10px, calc(var(--u) * 1.2), 17px)" }}>
+      {children}
+    </button>
   );
 }

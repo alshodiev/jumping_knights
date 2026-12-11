@@ -15,11 +15,15 @@ export const puzzleSchema = z.object({
   answers: z.array(z.string().trim().min(2).max(12)).min(1).max(8), // accepted moves, SAN like "Nxe4"
   hint: z.string().trim().max(200).optional(),
   explanation: z.string().trim().max(300).optional(),
+  last: z.string().regex(/^[a-h][1-8][a-h][1-8][qrbn]?$/).optional(), // the move just played (highlighted), like "f6d5"
 });
 
 export const lessonSpecSchema = z.object({
   version: z.literal(1),
   title: z.string().trim().max(120).optional(),
+  // where the video itself draws its chessboard, as % of the video width (0-100). The playable board sits exactly on it.
+  board: z.object({ left: z.number().min(0).max(100), top: z.number().min(0).max(100), size: z.number().min(10).max(100) }).optional(),
+  orientation: z.enum(["white", "black"]).optional(), // which side is at the bottom (default: side to move)
   chapters: z.array(z.object({ t: time, name: z.string().trim().min(1).max(60) })).max(60).default([]),
   puzzles: z.array(puzzleSchema).min(1).max(60),
 }).superRefine((spec, ctx) => {

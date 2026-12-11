@@ -8,3 +8,7 @@ dist/
 *.tsbuildinfo
 /backend/data/
 /backend/data-test/
+
+# lesson source material and extracted videos (large; uploaded through /coach, not committed)
+/artifacts/
+/lessons/
