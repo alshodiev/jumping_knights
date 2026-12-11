@@ -102,6 +102,7 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
       )}
 
       <div className="px-4 py-3">
+        {video.title && <h3 className="mb-1 text-base font-semibold text-blue-900 break-words">{video.title}</h3>}
         <div className="flex items-center justify-between gap-3">
           <p className={src ? "text-sm text-gray-600" : "text-sm text-gray-500"}>Posted {posted}</p>
           {src && (

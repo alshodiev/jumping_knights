@@ -16,6 +16,7 @@ import { lessonSpecSchema, type LessonSpec } from "./lessonSpec.js";
 interface VideoRec {
   id: string;
   note: string;          // private, only the coach sees it
+  title?: string;        // shown to everyone on the video card (optional)
   createdAt: number;
   size: number;
   key: string;
@@ -142,7 +143,7 @@ export function videoRouter(): Router {
     const d = await load(st);
     res.json({
       videos: [...d.videos].sort((a, b) => b.createdAt - a.createdAt)
-        .map(({ id, note, createdAt, size, status, spec, public: isPublic }) => ({ id, note, createdAt, size, status, puzzles: spec?.puzzles.length ?? 0, public: Boolean(isPublic) })),
+        .map(({ id, note, title, createdAt, size, status, spec, public: isPublic }) => ({ id, note, title: title ?? "", createdAt, size, status, puzzles: spec?.puzzles.length ?? 0, public: Boolean(isPublic) })),
     });
   }));
 
@@ -150,6 +151,7 @@ export function videoRouter(): Router {
     const st = storageOr503(res); if (!st) return;
     const body = z.object({
       note: z.string().trim().max(200).default(""),
+      title: z.string().trim().max(100).optional(),
       password: passwordSchema,
       size: z.number().int().positive(),
       contentType: z.literal("video/mp4"),
@@ -158,7 +160,7 @@ export function videoRouter(): Router {
     if (body.data.size > config.maxVideoBytes) return void res.status(413).json({ error: `That file is too large (limit ${Math.round(config.maxVideoBytes / 1048576)} MB).` });
     const id = newId();
     const pw = await hashPassword(body.data.password);
-    await mutate(st, (d) => { d.videos.push({ id, note: body.data.note, createdAt: Date.now(), size: body.data.size, key: keyFor(id), status: "uploading", pw }); });
+    await mutate(st, (d) => { d.videos.push({ id, note: body.data.note, ...(body.data.title ? { title: body.data.title } : {}), createdAt: Date.now(), size: body.data.size, key: keyFor(id), status: "uploading", pw }); });
     const upload = await st.uploadTarget(keyFor(id), "video/mp4");
     res.json({ id, upload });
   }));
@@ -180,8 +182,8 @@ export function videoRouter(): Router {
 
   r.patch("/coach/videos/:id", requireCoach, wrap(async (req, res) => {
     const st = storageOr503(res); if (!st) return;
-    const body = z.object({ note: z.string().trim().max(200).optional(), password: passwordSchema.optional(), public: z.boolean().optional() })
-      .refine((b) => b.note !== undefined || b.password !== undefined || b.public !== undefined, "Nothing to change.").safeParse(req.body);
+    const body = z.object({ note: z.string().trim().max(200).optional(), title: z.string().trim().max(100).optional(), password: passwordSchema.optional(), public: z.boolean().optional() })
+      .refine((b) => b.note !== undefined || b.title !== undefined || b.password !== undefined || b.public !== undefined, "Nothing to change.").safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: body.error.issues[0]?.message ?? "Invalid change." });
     if (!(await load(st)).videos.some((v) => v.id === idOf(req))) return void res.status(404).json({ error: "No such video." });
     const pw = body.data.password ? await hashPassword(body.data.password) : undefined;
@@ -189,6 +191,7 @@ export function videoRouter(): Router {
       const v = d.videos.find((x) => x.id === idOf(req));
       if (!v) return;
       if (body.data.note !== undefined) v.note = body.data.note;
+      if (body.data.title !== undefined) { if (body.data.title) v.title = body.data.title; else delete v.title; }
       if (pw) v.pw = pw;
       if (body.data.public !== undefined) { if (body.data.public) v.public = true; else delete v.public; }
     });
@@ -240,7 +243,7 @@ export function videoRouter(): Router {
     const d = await load(st);
     res.json({
       videos: d.videos.filter((v) => v.status === "ready").sort((a, b) => b.createdAt - a.createdAt)
-        .map((v) => ({ id: v.id, createdAt: v.createdAt, interactive: Boolean(v.spec), public: Boolean(v.public) })),
+        .map((v) => ({ id: v.id, ...(v.title ? { title: v.title } : {}), createdAt: v.createdAt, interactive: Boolean(v.spec), public: Boolean(v.public) })),
     });
   }));
 
@@ -248,7 +251,7 @@ export function videoRouter(): Router {
     const st = getStorage();
     const rec = st ? (await load(st)).videos.find((v) => v.id === idOf(req) && v.status === "ready") : undefined;
     if (!rec) return void res.status(404).json({ error: "This video isn't available." });
-    res.json({ id: rec.id, createdAt: rec.createdAt, interactive: Boolean(rec.spec), public: Boolean(rec.public) });
+    res.json({ id: rec.id, ...(rec.title ? { title: rec.title } : {}), createdAt: rec.createdAt, interactive: Boolean(rec.spec), public: Boolean(rec.public) });
   }));
 
   // ---- public videos: no password, but only for videos the coach made public ----

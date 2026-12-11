@@ -163,6 +163,14 @@ async function main() {
     check("right password returns the spec", (await call("POST", `/api/videos/${id}/unlock`, { body: { password: good.password }, ip: "10.6.6.7" })).json?.spec?.puzzles?.length === 1);
     check("spec can be removed", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: null } })).status === 200 && (await call("GET", `/api/videos/${id}`)).json?.interactive === false);
 
+    // ---------- titles ----------
+    check("no title: feed has no title field", !("title" in (await call("GET", `/api/videos/${id}`)).json));
+    check("coach can set a title", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { title: "Forks and pins" } })).status === 200);
+    check("title shows in feed and single view", (await call("GET", "/api/videos")).json.videos.find((v: any) => v.id === id)?.title === "Forks and pins" && (await call("GET", `/api/videos/${id}`)).json?.title === "Forks and pins");
+    check("title is listed for the coach", (await call("GET", "/api/coach/videos", { cookie })).json.videos.find((v: any) => v.id === id)?.title === "Forks and pins");
+    check("too-long title rejected", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { title: "x".repeat(101) } })).status === 400);
+    check("empty title clears it", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { title: "" } })).status === 200 && !("title" in (await call("GET", `/api/videos/${id}`)).json));
+
     // ---------- public videos ----------
     check("private video can't be watched without a password", (await call("GET", `/api/videos/${id}/watch`)).status === 404);
     check("public toggle needs sign-in", (await call("PATCH", `/api/coach/videos/${id}`, { body: { public: true } })).status === 401);
