@@ -12,6 +12,7 @@ interface Done { id: string; password: string }
 export default function CoachUpload({ onUploaded }: { onUploaded: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [note, setNote] = useState("");
+  const [title, setTitle] = useState("");
   const [password, setPassword] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -30,11 +31,11 @@ export default function CoachUpload({ onUploaded }: { onUploaded: () => void }) 
     setProgress(0);
     abort.current = new AbortController();
     try {
-      const { id, upload } = await coachCreate({ note, password, size: file.size });
+      const { id, upload } = await coachCreate({ note, title, password, size: file.size });
       await uploadFile(upload, file, setProgress, abort.current.signal);
       await coachComplete(id);
       setDone({ id, password });
-      setFile(null); setNote(""); setPassword("");
+      setFile(null); setNote(""); setTitle(""); setPassword("");
       if (picker.current) picker.current.value = "";
       onUploaded();
     } catch (err) {
@@ -61,6 +62,10 @@ export default function CoachUpload({ onUploaded }: { onUploaded: () => void }) 
               className="block w-full text-sm text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-blue-900 file:px-4 file:py-2 file:text-white hover:file:bg-blue-800"
             />
             {file && <p className="text-xs text-gray-500">{file.name} · {formatSize(file.size)}</p>}
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="up-title">Title (optional, everyone can see it)</Label>
+            <Input id="up-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={100} disabled={busy} placeholder="e.g. The Stafford Gambit" />
           </div>
           <div className="space-y-2">
             <Label htmlFor="up-note">Private note (only you see this)</Label>
