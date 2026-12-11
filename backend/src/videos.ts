@@ -7,6 +7,7 @@ import {
   endCoachSession, fakeVerify, hashPassword, isCoach, requireCoach, startCoachSession, verifyPassword,
 } from "./auth.js";
 import { getStorage, type Storage } from "./storage.js";
+import { lessonSpecSchema, type LessonSpec } from "./lessonSpec.js";
 
 // ---------------------------------------------------------------------------
 // Records: one small JSON file kept next to the videos (so it survives Render restarts).
@@ -20,6 +21,7 @@ interface VideoRec {
   key: string;
   status: "uploading" | "ready";
   pw: string;            // scrypt hash of this video's password (never leaves the server)
+  spec?: LessonSpec;     // present = interactive lesson (puzzles that pause the video)
 }
 interface Db { videos: VideoRec[] }
 
@@ -139,7 +141,7 @@ export function videoRouter(): Router {
     const d = await load(st);
     res.json({
       videos: [...d.videos].sort((a, b) => b.createdAt - a.createdAt)
-        .map(({ id, note, createdAt, size, status }) => ({ id, note, createdAt, size, status })),
+        .map(({ id, note, createdAt, size, status, spec }) => ({ id, note, createdAt, size, status, puzzles: spec?.puzzles.length ?? 0 })),
     });
   }));
 
@@ -204,7 +206,29 @@ export function videoRouter(): Router {
     const st = storageOr503(res); if (!st) return;
     const rec = (await load(st)).videos.find((v) => v.id === idOf(req) && v.status === "ready");
     if (!rec) return void res.status(404).json({ error: "No such video." });
-    res.json({ url: await st.readUrl(rec.key, config.videoLinkTtlSeconds), expiresIn: config.videoLinkTtlSeconds });
+    res.json({ url: await st.readUrl(rec.key, config.videoLinkTtlSeconds), expiresIn: config.videoLinkTtlSeconds, spec: rec.spec ?? null });
+  }));
+
+  // ---- coach: attach / read / remove the interactive-lesson spec ----
+  r.get("/coach/videos/:id/spec", requireCoach, wrap(async (req, res) => {
+    const st = storageOr503(res); if (!st) return;
+    const rec = (await load(st)).videos.find((v) => v.id === idOf(req));
+    if (!rec) return void res.status(404).json({ error: "No such video." });
+    res.json({ spec: rec.spec ?? null });
+  }));
+
+  r.put("/coach/videos/:id/spec", requireCoach, wrap(async (req, res) => {
+    const st = storageOr503(res); if (!st) return;
+    if (!(await load(st)).videos.some((v) => v.id === idOf(req))) return void res.status(404).json({ error: "No such video." });
+    const raw = (req.body as { spec?: unknown } | undefined)?.spec;
+    if (raw === null) {
+      await mutate(st, (d) => { const v = d.videos.find((x) => x.id === idOf(req)); if (v) delete v.spec; });
+      return void res.json({ ok: true, puzzles: 0 });
+    }
+    const parsed = lessonSpecSchema.safeParse(raw);
+    if (!parsed.success) return void res.status(400).json({ error: parsed.error.issues[0]?.message ?? "That lesson file isn't valid." });
+    await mutate(st, (d) => { const v = d.videos.find((x) => x.id === idOf(req)); if (v) v.spec = parsed.data; });
+    res.json({ ok: true, puzzles: parsed.data.puzzles.length });
   }));
 
   // ---- public: the feed shows only that a video exists and when it was posted ----
@@ -214,7 +238,7 @@ export function videoRouter(): Router {
     const d = await load(st);
     res.json({
       videos: d.videos.filter((v) => v.status === "ready").sort((a, b) => b.createdAt - a.createdAt)
-        .map((v) => ({ id: v.id, createdAt: v.createdAt })),
+        .map((v) => ({ id: v.id, createdAt: v.createdAt, interactive: Boolean(v.spec) })),
     });
   }));
 
@@ -222,7 +246,7 @@ export function videoRouter(): Router {
     const st = getStorage();
     const rec = st ? (await load(st)).videos.find((v) => v.id === idOf(req) && v.status === "ready") : undefined;
     if (!rec) return void res.status(404).json({ error: "This video isn't available." });
-    res.json({ id: rec.id, createdAt: rec.createdAt });
+    res.json({ id: rec.id, createdAt: rec.createdAt, interactive: Boolean(rec.spec) });
   }));
 
   // ---- public: password -> short-lived watch link ----
@@ -244,7 +268,8 @@ export function videoRouter(): Router {
       return void res.status(403).json({ error: "That password didn't work." });
     }
     perIpVideo.delete(ipKey);
-    res.json({ url: await st.readUrl(rec.key, config.videoLinkTtlSeconds), expiresIn: config.videoLinkTtlSeconds });
+    // The spec is only sent after the right password (it contains the answers).
+    res.json({ url: await st.readUrl(rec.key, config.videoLinkTtlSeconds), expiresIn: config.videoLinkTtlSeconds, spec: rec.spec ?? null });
   }));
 
   return r;

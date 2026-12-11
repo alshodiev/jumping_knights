@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import LessonPlayer from "@/components/videos/LessonPlayer";
+import { parseSpecFile, type LessonSpec } from "@/lib/lesson";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { copyText, formatPosted, formatSize, watchLink } from "@/lib/format";
 import { generatePassphrase } from "@/lib/passphrase";
-import { coachDelete, coachPatch, coachPlay, type CoachVideo } from "@/lib/videosApi";
+import { coachDelete, coachPatch, coachPlay, coachSetSpec, type CoachVideo } from "@/lib/videosApi";
 
 type Panel = null | "note" | "password" | "delete";
 
@@ -14,6 +16,8 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const [src, setSrc] = useState<string | null>(null);
+  const [spec, setSpec] = useState<LessonSpec | null>(null);
+  const lessonPicker = useRef<HTMLInputElement>(null);
 
   const run = async (fn: () => Promise<unknown>, ok?: string) => {
     setBusy(true); setError(""); setMsg("");
@@ -23,7 +27,13 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
   };
 
   const open = (p: Panel) => { setPanel(p === panel ? null : p); setValue(p === "note" ? video.note : ""); setError(""); setMsg(""); };
-  const watch = () => run(async () => setSrc((await coachPlay(video.id)).url));
+  const watch = () => run(async () => { const r = await coachPlay(video.id); setSrc(r.url); setSpec(r.spec); });
+  const attachLesson = async (file: File | undefined) => {
+    if (!file) return;
+    if (await run(async () => { const n = (await coachSetSpec(video.id, parseSpecFile(await file.text()))).puzzles; setMsg(`Lesson file saved: ${n} puzzles. Press Watch to preview it as a student.`); })) onChanged();
+    if (lessonPicker.current) lessonPicker.current.value = "";
+  };
+  const removeLesson = async () => { if (await run(() => coachSetSpec(video.id, null), "Lesson file removed. This is a plain video again.")) onChanged(); };
   const copyLink = async () => setMsg((await copyText(watchLink(video.id))) ? "Link copied." : "Couldn't copy. Select the link manually.");
 
   const save = async () => {
@@ -41,19 +51,29 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
           <p className="font-medium text-gray-900 break-words">{video.note || <span className="text-gray-400">No note</span>}</p>
           <p className="text-xs text-gray-500">
             {formatPosted(video.createdAt)} · {formatSize(video.size)}
+            {!!video.puzzles && <span className="ml-2 rounded bg-blue-100 px-1.5 py-0.5 text-blue-900">Interactive · {video.puzzles} puzzles</span>}
             {video.status === "uploading" && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">Unfinished upload</span>}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {video.status === "ready" && <Button size="sm" variant="outline" disabled={busy} onClick={watch}>Watch</Button>}
           {video.status === "ready" && <Button size="sm" variant="outline" onClick={copyLink}>Copy link</Button>}
+          {video.status === "ready" && <Button size="sm" variant="outline" disabled={busy} onClick={() => lessonPicker.current?.click()}>{video.puzzles ? "Replace lesson file" : "Add lesson file"}</Button>}
+          {video.status === "ready" && !!video.puzzles && <Button size="sm" variant="outline" disabled={busy} onClick={removeLesson}>Remove lesson</Button>}
           {video.status === "ready" && <Button size="sm" variant="outline" onClick={() => open("password")}>Change password</Button>}
           <Button size="sm" variant="outline" onClick={() => open("note")}>Edit note</Button>
           <Button size="sm" variant="outline" className="text-red-700 hover:text-red-800" onClick={() => open("delete")}>Delete</Button>
         </div>
       </div>
 
-      {src && (
+      <input ref={lessonPicker} type="file" accept="application/json,.json" className="sr-only" tabIndex={-1} aria-label="Lesson file (.json)" onChange={(e) => void attachLesson(e.target.files?.[0])} />
+      {src && spec && (
+        <div className="mt-3 max-w-xl overflow-hidden rounded border border-gray-200">
+          <LessonPlayer src={src} spec={spec} lessonId={`preview-${video.id}`} onExpired={() => { setSrc(null); setSpec(null); setError("The watch link expired. Press Watch again."); }} />
+          <button className="m-2 text-xs text-gray-500 underline" onClick={() => { setSrc(null); setSpec(null); }}>Close player</button>
+        </div>
+      )}
+      {src && !spec && (
         <div className="mt-3">
           <video src={src} controls autoPlay playsInline className="block w-full max-w-xl aspect-video rounded bg-black" onError={() => { setSrc(null); setError("The watch link expired. Press Watch again."); }} />
           <button className="mt-1 text-xs text-gray-500 underline" onClick={() => setSrc(null)}>Close player</button>

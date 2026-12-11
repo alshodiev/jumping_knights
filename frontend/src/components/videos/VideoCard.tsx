@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Lock, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import LessonPlayer from "@/components/videos/LessonPlayer";
+import type { LessonSpec } from "@/lib/lesson";
 import { copyText, formatPosted, watchLink } from "@/lib/format";
 import { coachPlay, unlockVideo, type PublicVideo } from "@/lib/videosApi";
 
@@ -15,6 +17,7 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [src, setSrc] = useState<string | null>(null);
+  const [spec, setSpec] = useState<LessonSpec | null>(null);
   const [shareNote, setShareNote] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const posted = formatPosted(video.createdAt);
@@ -27,7 +30,7 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
     setBusy(true); setError("");
     try {
       const r = await unlockVideo(video.id, password);
-      setSrc(r.url);
+      setSrc(r.url); setSpec(r.spec);
       setPassword("");
     } catch (err) {
       setError((err as Error).message);
@@ -41,7 +44,7 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
   const watchAsCoach = async () => {
     if (busy) return;
     setBusy(true); setError("");
-    try { setSrc((await coachPlay(video.id)).url); }
+    try { const r = await coachPlay(video.id); setSrc(r.url); setSpec(r.spec); }
     catch (err) { setError((err as Error).message); }
     finally { setBusy(false); }
   };
@@ -55,14 +58,16 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
 
   // The watch link lasts a limited time. If it runs out, ask for the password again.
   const onVideoError = () => {
-    setSrc(null);
+    setSrc(null); setSpec(null);
     setOpen(true);
     setError("This link has expired. Enter the password again to keep watching.");
   };
 
   return (
     <article className={src ? "rounded-xl border border-gray-200 bg-white shadow-sm overflow-hidden" : "rounded-xl border border-gray-200 bg-gray-100 overflow-hidden"}>
-      {src ? (
+      {src && spec ? (
+        <LessonPlayer src={src} spec={spec} lessonId={video.id} onExpired={onVideoError} />
+      ) : src ? (
         <video src={src} controls autoPlay playsInline preload="auto" onError={onVideoError} className="block w-full aspect-video bg-black" />
       ) : (
         <button
@@ -72,7 +77,7 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
           className="flex w-full aspect-video flex-col items-center justify-center gap-2 bg-gray-200 text-gray-500 hover:bg-gray-300/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-900"
         >
           <Lock className="h-10 w-10" aria-hidden />
-          <span className="text-sm font-medium">Private video</span>
+          <span className="text-sm font-medium">{video.interactive ? "Interactive lesson" : "Private video"}</span>
         </button>
       )}
 
