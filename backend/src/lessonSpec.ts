@@ -15,6 +15,7 @@ export const puzzleSchema = z.object({
   answers: z.array(z.string().trim().min(2).max(12)).min(1).max(8), // accepted moves, SAN like "Nxe4"
   hint: z.string().trim().max(200).optional(),
   explanation: z.string().trim().max(300).optional(),
+  orientation: z.enum(["white", "black"]).optional(), // which side is at the bottom for THIS puzzle (overrides the lesson-level value)
   last: z.string().regex(/^[a-h][1-8][a-h][1-8][qrbn]?$/).optional(), // the move just played (highlighted), like "f6d5"
 });
 

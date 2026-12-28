@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as RPointerEvent } from "react";
 import { Chess, type PieceSymbol, type Square } from "chess.js";
 import { Check, Maximize2, Star } from "lucide-react";
-import { judge, loadSolved, saveSolved, type LessonPuzzle, type LessonSpec } from "@/lib/lesson";
+import { judge, lastName, loadPos, loadSolved, nameKey, rememberName, savePos, saveSolved, type LessonPuzzle, type LessonSpec } from "@/lib/lesson";
+import { getProgress, putProgress } from "@/lib/videosApi";
 
 // The 12 piece pictures (same ones the original lesson used)
 const PIECE_URLS = Object.fromEntries(
@@ -44,14 +45,20 @@ interface DragState { id: number; from: Square; x0: number; y0: number; x: numbe
  * chessboard the video itself shows, so the child moves the pieces on the board they see.
  * Drag, tap-then-tap and typed moves all work. Everything comes from `spec` (data only).
  */
-export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: string; spec: LessonSpec; lessonId: string; onExpired: () => void }) {
+export default function LessonPlayer({ src, spec, lessonId, onExpired, preview = false }: { src: string; spec: LessonSpec; lessonId: string; onExpired: () => void; preview?: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const boardEl = useRef<HTMLDivElement>(null);
   const puzzles = spec.puzzles;
 
-  const [solved, setSolved] = useState<number[]>(() => loadSolved(lessonId));
+  // A student must give a name before the video plays; progress is saved per name (on this device and in the cloud).
+  const [student, setStudent] = useState<string | null>(preview ? "Preview" : null);
+  const [nameInput, setNameInput] = useState(() => lastName());
+  const [joining, setJoining] = useState(false);
+  const [joinNote, setJoinNote] = useState("");
+  const [solved, setSolved] = useState<number[]>(() => (preview ? loadSolved(lessonId) : []));
+  const progressKey = preview || !student ? lessonId : `${lessonId}::${nameKey(student)}`;
   const [active, setActive] = useState<number | null>(null);
   const [fen, setFen] = useState<string>(puzzles[0].fen);
   const [sel, setSel] = useState<Square | null>(null);
@@ -73,7 +80,7 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: 
   const isSolved = active !== null && solved.includes(active);
   const board = spec.board ?? DEFAULT_BOARD;
   const turn = useMemo(() => new Chess(p?.fen ?? puzzles[0].fen).turn(), [p, puzzles]);
-  const bottom = spec.orientation ?? (turn === "b" ? "black" : "white");
+  const bottom = p?.orientation ?? spec.orientation ?? (turn === "b" ? "black" : "white");
 
   // ---- the unit: 1% of the video width, so everything scales with the video ----
   useEffect(() => {
@@ -88,6 +95,46 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: 
     document.addEventListener("fullscreenchange", on);
     return () => document.removeEventListener("fullscreenchange", on);
   }, []);
+
+  // ---- saving where the student stopped ----
+  const solvedRef = useRef(solved); solvedRef.current = solved;
+  const persist = useCallback((ns: number[], opts: { reset?: boolean; keepalive?: boolean } = {}) => {
+    saveSolved(progressKey, ns);
+    const t = video.current?.currentTime ?? 0;
+    savePos(progressKey, t);
+    if (preview || !student) return;
+    void putProgress(lessonId, { name: student, solved: ns, position: t, reset: opts.reset }, opts.keepalive).catch(() => undefined); // the device copy still works offline
+  }, [progressKey, preview, student, lessonId]);
+
+  useEffect(() => {
+    const v = video.current; if (!v || preview || !student) return;
+    const save = () => persist(solvedRef.current);
+    const id = window.setInterval(() => { if (!v.paused) save(); }, 15000);
+    const hide = () => persist(solvedRef.current, { keepalive: true });
+    v.addEventListener("pause", save); window.addEventListener("pagehide", hide);
+    return () => { window.clearInterval(id); v.removeEventListener("pause", save); window.removeEventListener("pagehide", hide); };
+  }, [persist, preview, student]);
+
+  const join = async (e: FormEvent) => {
+    e.preventDefault();
+    const name = nameInput.replace(/\s+/g, " ").trim();
+    if (!name || joining) return;
+    setJoining(true); setJoinNote("");
+    const key = `${lessonId}::${nameKey(name)}`;
+    let sv: number[] = loadSolved(key), pos = loadPos(key);
+    try {
+      const r = await getProgress(lessonId, name);
+      if (r.found) { sv = [...new Set([...sv, ...r.solved])].sort((a, b) => a - b); pos = Math.max(pos, r.position); }
+    } catch { setJoinNote("Couldn't reach the server, so we're using what this device remembers."); }
+    sv = sv.filter((n) => n >= 0 && n < puzzles.length);
+    rememberName(name);
+    setSolved(sv); saveSolved(key, sv);
+    const firstOpen = puzzles.findIndex((_, i) => !sv.includes(i));
+    const v = video.current;
+    if (v) { const t = firstOpen === -1 ? pos : Math.min(pos, puzzles[firstOpen].pause_at); if (t > 1) v.currentTime = t; }
+    setStudent(name); setJoining(false);
+  };
+  const switchStudent = () => { video.current?.pause(); persist(solved); setActive(null); setSolved([]); setStudent(null); };
 
   // ---- puzzle flow ----
   const clearDrag = useCallback(() => setDrag(null), []);
@@ -110,14 +157,14 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: 
     const v = video.current; if (!v) return;
     let raf = 0;
     const tick = () => { guard(); if (!v.paused) raf = requestAnimationFrame(tick); };
-    const onPlayEv = () => { if (active !== null && !isSolved) { v.pause(); return; } raf = requestAnimationFrame(tick); };
+    const onPlayEv = () => { if (!student || (active !== null && !isSolved)) { v.pause(); return; } raf = requestAnimationFrame(tick); };
     const onSeek = () => {
       if (active !== null && !isSolved && v.currentTime < puzzles[active].pause_at - 0.15) { setActive(null); setDrag(null); }
       guard();
     };
     v.addEventListener("play", onPlayEv); v.addEventListener("seeking", onSeek); v.addEventListener("timeupdate", guard);
     return () => { cancelAnimationFrame(raf); v.removeEventListener("play", onPlayEv); v.removeEventListener("seeking", onSeek); v.removeEventListener("timeupdate", guard); };
-  }, [guard, active, isSolved, puzzles]);
+  }, [guard, active, isSolved, puzzles, student]);
 
   const tryMove = (from: Square, to: Square) => {
     if (active === null || p === null || isSolved || wrong) return;
@@ -127,7 +174,7 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: 
     const g = new Chess(p.fen); g.move({ from, to, promotion: "q" }); setFen(g.fen());
     if (r.correct) {
       const ns = solved.includes(active) ? solved : [...solved, active];
-      setSolved(ns); saveSolved(lessonId, ns);
+      setSolved(ns); persist(ns);
       setGood([from, to]);
       setSay({ text: `Yes! ${p.answers[0]} is right. ${p.explanation ?? "Super job!"}`, kind: "ok" });
       beep(true);
@@ -243,9 +290,21 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: 
         <div ref={box} className="relative mx-auto" style={{ width: boxStyle.width }}>
           <Units>
             <video
-              ref={video} src={src} controls controlsList="nofullscreen" playsInline preload="auto" onError={onExpired}
+              ref={video} src={src} controls={Boolean(student)} controlsList="nofullscreen" tabIndex={student ? 0 : -1} playsInline preload="auto" onError={onExpired}
               className="block w-full aspect-video bg-black"
             />
+            {!student && (
+              <form onSubmit={join} className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-slate-900/95 p-4 text-center text-white">
+                <label htmlFor={`name-${lessonId}`} className="text-lg font-bold sm:text-2xl">What is your name?</label>
+                <input
+                  id={`name-${lessonId}`} value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={40} autoComplete="given-name" autoFocus
+                  placeholder="Type your name" className="h-11 w-full max-w-xs rounded-lg border-2 border-amber-300 bg-white px-3 text-center text-lg text-slate-900"
+                />
+                <button type="submit" disabled={!nameInput.trim() || joining} className="h-11 rounded-full bg-amber-500 px-8 text-lg font-extrabold text-slate-900 hover:bg-amber-400 disabled:opacity-50">{joining ? "Loading…" : "Start"}</button>
+                <p className="max-w-sm text-xs text-slate-300 sm:text-sm">We save your place. Next time, type the same name to continue where you stopped. A new name starts from the beginning.</p>
+                {joinNote && <p role="alert" className="text-xs text-amber-200">{joinNote}</p>}
+              </form>
+            )}
             <button type="button" onClick={goFullscreen} aria-label="Full screen" className="absolute right-2 top-2 z-10 rounded bg-black/60 p-2 text-white hover:bg-black/80">
               <Maximize2 className="h-4 w-4" aria-hidden />
             </button>
@@ -333,6 +392,7 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: 
       `}</style>
 
       <div className="space-y-3 px-4 py-3">
+        {!preview && student && <p className="text-sm text-gray-700">Hi, <strong>{student}</strong>! <button type="button" className="text-blue-900 underline" onClick={switchStudent}>Not you? Switch name</button></p>}
         <form onSubmit={submitTyped} className="flex items-center gap-2">
           <label htmlFor={`mv-${lessonId}`} className="text-sm text-gray-600 whitespace-nowrap">Or type your move:</label>
           <input
@@ -362,7 +422,7 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired }: { src: 
             })}
           </ul>
         )}
-        {solved.length > 0 && !done && <button type="button" className="text-xs text-gray-500 underline" onClick={() => { setSolved([]); saveSolved(lessonId, []); clearDrag(); setActive(null); const v = video.current; if (v) v.currentTime = 0; }}>Start over</button>}
+        {solved.length > 0 && !done && <button type="button" className="text-xs text-gray-500 underline" onClick={() => { setSolved([]); clearDrag(); setActive(null); const v = video.current; if (v) v.currentTime = 0; persist([], { reset: true }); }}>Start over</button>}
       </div>
     </div>
   );

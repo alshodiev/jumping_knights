@@ -22,10 +22,39 @@ interface VideoRec {
   key: string;
   status: "uploading" | "ready";
   pw: string;            // scrypt hash of this video's password (never leaves the server)
+  link?: string;         // a page on this site that opens instead of the player, e.g. /lessons/punish-opening-mistakes/
   public?: boolean;      // true = shown to everyone in the feed with no password
   spec?: LessonSpec;     // present = interactive lesson (puzzles that pause the video)
 }
 interface Db { videos: VideoRec[] }
+
+// ---- student progress for interactive lessons (kept in its own file) ----
+interface ProgRec { name: string; solved: number[]; position: number; updatedAt: number }
+interface ProgDb { lessons: Record<string, Record<string, ProgRec>> }
+const PROG_KEY = "jk/progress.json";
+const MAX_STUDENTS_PER_LESSON = 300;
+let pdb: ProgDb | null = null;
+let pchain: Promise<unknown> = Promise.resolve();
+async function loadP(st: Storage): Promise<ProgDb> {
+  if (pdb) return pdb;
+  const text = await st.getText(PROG_KEY);
+  pdb = text ? (JSON.parse(text) as ProgDb) : { lessons: {} };
+  return pdb;
+}
+function mutateP<T>(st: Storage, fn: (d: ProgDb) => T): Promise<T> {
+  const run = pchain.then(async () => {
+    const draft = structuredClone(await loadP(st));
+    const result = fn(draft);
+    await st.putText(PROG_KEY, JSON.stringify(draft));
+    pdb = draft;
+    return result;
+  });
+  pchain = run.catch(() => undefined);
+  return run;
+}
+/** "  Sam   Lee " -> "sam lee": the same child typing their name again gets the same record. */
+const nameKey = (raw: string) => raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().replace(/\s+/g, " ").toLowerCase().slice(0, 40);
+const nameSchema = z.string().max(80).transform((s) => s.replace(/[\u0000-\u001f\u007f]/g, "").trim().replace(/\s+/g, " ")).refine((s) => s.length >= 1 && s.length <= 40, "Enter a name (1 to 40 characters).");
 
 const DB_KEY = "jk/videos.json";
 let db: Db | null = null;
@@ -52,7 +81,7 @@ function mutate<T>(st: Storage, fn: (d: Db) => T): Promise<T> {
 }
 
 /** For tests: forget the in-memory copy. */
-export function resetVideoCache() { db = null; }
+export function resetVideoCache() { db = null; pdb = null; }
 
 const newId = () => crypto.randomBytes(9).toString("base64url");
 const keyFor = (id: string) => `videos/${id}.mp4`;
@@ -143,7 +172,7 @@ export function videoRouter(): Router {
     const d = await load(st);
     res.json({
       videos: [...d.videos].sort((a, b) => b.createdAt - a.createdAt)
-        .map(({ id, note, title, createdAt, size, status, spec, public: isPublic }) => ({ id, note, title: title ?? "", createdAt, size, status, puzzles: spec?.puzzles.length ?? 0, public: Boolean(isPublic) })),
+        .map(({ id, note, title, createdAt, size, status, spec, link, public: isPublic }) => ({ id, note, title: title ?? "", createdAt, size, status, puzzles: spec?.puzzles.length ?? 0, public: Boolean(isPublic), link: link ?? "" })),
     });
   }));
 
@@ -182,8 +211,8 @@ export function videoRouter(): Router {
 
   r.patch("/coach/videos/:id", requireCoach, wrap(async (req, res) => {
     const st = storageOr503(res); if (!st) return;
-    const body = z.object({ note: z.string().trim().max(200).optional(), title: z.string().trim().max(100).optional(), password: passwordSchema.optional(), public: z.boolean().optional() })
-      .refine((b) => b.note !== undefined || b.title !== undefined || b.password !== undefined || b.public !== undefined, "Nothing to change.").safeParse(req.body);
+    const body = z.object({ note: z.string().trim().max(200).optional(), title: z.string().trim().max(100).optional(), link: z.union([z.literal(""), z.string().regex(/^\/lessons\/[a-z0-9-]+\/$/, "Use a page address like /lessons/my-lesson/")]).optional(), password: passwordSchema.optional(), public: z.boolean().optional() })
+      .refine((b) => b.note !== undefined || b.title !== undefined || b.link !== undefined || b.password !== undefined || b.public !== undefined, "Nothing to change.").safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: body.error.issues[0]?.message ?? "Invalid change." });
     if (!(await load(st)).videos.some((v) => v.id === idOf(req))) return void res.status(404).json({ error: "No such video." });
     const pw = body.data.password ? await hashPassword(body.data.password) : undefined;
@@ -191,6 +220,7 @@ export function videoRouter(): Router {
       const v = d.videos.find((x) => x.id === idOf(req));
       if (!v) return;
       if (body.data.note !== undefined) v.note = body.data.note;
+      if (body.data.link !== undefined) { if (body.data.link) v.link = body.data.link; else delete v.link; }
       if (body.data.title !== undefined) { if (body.data.title) v.title = body.data.title; else delete v.title; }
       if (pw) v.pw = pw;
       if (body.data.public !== undefined) { if (body.data.public) v.public = true; else delete v.public; }
@@ -204,6 +234,7 @@ export function videoRouter(): Router {
     if (!rec) return void res.status(404).json({ error: "No such video." });
     await st.remove(rec.key);
     await mutate(st, (d) => { d.videos = d.videos.filter((v) => v.id !== rec.id); });
+    await mutateP(st, (d) => { delete d.lessons[rec.id]; });
     res.json({ ok: true });
   }));
 
@@ -243,7 +274,7 @@ export function videoRouter(): Router {
     const d = await load(st);
     res.json({
       videos: d.videos.filter((v) => v.status === "ready").sort((a, b) => b.createdAt - a.createdAt)
-        .map((v) => ({ id: v.id, ...(v.title ? { title: v.title } : {}), createdAt: v.createdAt, interactive: Boolean(v.spec), public: Boolean(v.public) })),
+        .map((v) => ({ id: v.id, ...(v.title ? { title: v.title } : {}), ...(v.link ? { link: v.link } : {}), createdAt: v.createdAt, interactive: Boolean(v.spec), public: Boolean(v.public) })),
     });
   }));
 
@@ -251,7 +282,63 @@ export function videoRouter(): Router {
     const st = getStorage();
     const rec = st ? (await load(st)).videos.find((v) => v.id === idOf(req) && v.status === "ready") : undefined;
     if (!rec) return void res.status(404).json({ error: "This video isn't available." });
-    res.json({ id: rec.id, ...(rec.title ? { title: rec.title } : {}), createdAt: rec.createdAt, interactive: Boolean(rec.spec), public: Boolean(rec.public) });
+    res.json({ id: rec.id, ...(rec.title ? { title: rec.title } : {}), ...(rec.link ? { link: rec.link } : {}), createdAt: rec.createdAt, interactive: Boolean(rec.spec), public: Boolean(rec.public) });
+  }));
+
+  // ---- student progress (cloud copy of "where did this child stop") ----
+  const progressLimiter = rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: true, legacyHeaders: false, message: { error: "Too many saves. Please wait a minute." } });
+  const lessonOf = async (st: Storage, id: string) => (await load(st)).videos.find((v) => v.id === id.slice(0, 40) && v.status === "ready" && v.spec);
+
+  r.get("/videos/:id/progress", progressLimiter, wrap(async (req, res) => {
+    const st = getStorage();
+    const rec = st ? await lessonOf(st, idOf(req)) : undefined;
+    const name = nameSchema.safeParse(String(req.query.name ?? ""));
+    if (!st || !rec || !name.success) return void res.status(404).json({ error: "No such lesson." });
+    const p = (await loadP(st)).lessons[rec.id]?.[nameKey(name.data)];
+    res.json(p ? { found: true, name: p.name, solved: p.solved, position: p.position } : { found: false, solved: [], position: 0 });
+  }));
+
+  r.put("/videos/:id/progress", progressLimiter, wrap(async (req, res) => {
+    const st = getStorage();
+    const rec = st ? await lessonOf(st, idOf(req)) : undefined;
+    if (!st || !rec || !rec.spec) return void res.status(404).json({ error: "No such lesson." });
+    const total = rec.spec.puzzles.length;
+    const body = z.object({
+      name: nameSchema,
+      solved: z.array(z.number().int().min(0).max(total - 1)).max(total),
+      position: z.number().min(0).max(24 * 3600),
+      reset: z.boolean().optional(), // "Start over": replace instead of merge
+    }).safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: body.error.issues[0]?.message ?? "Invalid progress." });
+    const key = nameKey(body.data.name);
+    const ok = await mutateP(st, (d) => {
+      const lesson = (d.lessons[rec.id] ??= {});
+      if (!lesson[key] && Object.keys(lesson).length >= MAX_STUDENTS_PER_LESSON) return false;
+      const old = lesson[key];
+      // progress only moves forward: a stale tab can't wipe what another device saved
+      const solved = [...new Set([...(body.data.reset ? [] : old?.solved ?? []), ...body.data.solved])].sort((a, b) => a - b);
+      lesson[key] = { name: old?.name ?? body.data.name, solved, position: body.data.position, updatedAt: Date.now() };
+      return true;
+    });
+    if (!ok) return void res.status(429).json({ error: "This lesson has too many students saved." });
+    res.json({ ok: true });
+  }));
+
+  r.get("/coach/videos/:id/progress", requireCoach, wrap(async (req, res) => {
+    const st = storageOr503(res); if (!st) return;
+    const rec = (await load(st)).videos.find((v) => v.id === idOf(req));
+    if (!rec) return void res.status(404).json({ error: "No such video." });
+    const lesson = (await loadP(st)).lessons[rec.id] ?? {};
+    res.json({
+      total: rec.spec?.puzzles.length ?? 0,
+      students: Object.entries(lesson).map(([key, p]) => ({ key, name: p.name, solved: p.solved.length, updatedAt: p.updatedAt })).sort((a, b) => b.updatedAt - a.updatedAt),
+    });
+  }));
+
+  r.delete("/coach/videos/:id/progress/:key", requireCoach, wrap(async (req, res) => {
+    const st = storageOr503(res); if (!st) return;
+    await mutateP(st, (d) => { const l = d.lessons[idOf(req)]; if (l) delete l[String(req.params.key)]; });
+    res.json({ ok: true });
   }));
 
   // ---- public videos: no password, but only for videos the coach made public ----

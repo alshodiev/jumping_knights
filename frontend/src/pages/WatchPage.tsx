@@ -16,7 +16,11 @@ export default function WatchPage() {
     let alive = true;
     setState("loading"); setVideo(null);
     getVideo(id)
-      .then((v) => alive && setVideo(v))
+      .then((v) => {
+        if (!alive) return;
+        if (v.link) { window.location.replace(import.meta.env.BASE_URL.replace(/\/$/, "") + v.link); return; } // this video has its own page
+        setVideo(v);
+      })
       .catch((e: { status?: number }) => alive && setState(e.status === 404 ? "missing" : "error"));
     return () => { alive = false; };
   }, [id]);

@@ -1,0 +1,34 @@
+PUNISH OPENING MISTAKES - LESSON 1
+For jumpingknights.org
+
+WHAT TO UPLOAD
+Put these two files in the same folder on the website:
+  index.html
+  punish-opening-mistakes.mp4
+Open index.html. The video plays, stops at each of the 14 puzzles, and the student makes the move on the board.
+It works on PC, Mac, iPhone, iPad and Android.
+
+NAMES AND PROGRESS
+Progress is saved for each name, on the device the student used. A new name starts from the beginning.
+The "Next puzzle" button skips the talking and opens the next puzzle. A puzzle that is not solved cannot be passed.
+On another device: type the same name and the cookie code (tap the name at the top to see it).
+
+MESSAGES FROM STUDENTS
+Now: the button "Email my coach" opens an email to jumpingknights2025@gmail.com with everything filled in.
+The student presses send.
+
+To send messages automatically, with no email app:
+1. The website needs a form service that forwards messages to jumpingknights2025@gmail.com.
+   Many website builders have one. A service such as Formspree also works.
+2. The service gives you a web address.
+3. In index.html, find SEND_URL = '' and put that address between the quotes.
+The button then says "Send to my coach". The page sends name, cookies, lesson and message as JSON.
+
+FOR THE PERSON WHO BUILDS THE WEBSITE
+punish-opening-mistakes.json has the times, positions and answers for the site's own video player.
+Puzzle 1, Puzzle 10 and Homework 2 are shown from the black side. The site's player must be able to
+turn the board for each puzzle ("orientation"). If it cannot, use index.html.
+
+CREDITS (please keep them)
+Rooster sound by dobroide, freesound.org (CC BY)
+Chess pieces: Staunty by sadsnake1 (CC BY-NC-SA 4.0, free lessons only)

@@ -5,9 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { copyText, formatPosted, formatSize, watchLink } from "@/lib/format";
 import { generatePassphrase } from "@/lib/passphrase";
-import { coachDelete, coachPatch, coachPlay, coachSetSpec, type CoachVideo } from "@/lib/videosApi";
+import { coachDelete, coachPatch, coachPlay, coachRemoveStudent, coachSetSpec, coachStudents, type CoachVideo } from "@/lib/videosApi";
 
-type Panel = null | "note" | "title" | "password" | "delete";
+type Panel = null | "note" | "title" | "link" | "students" | "password" | "delete";
 
 export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo; onChanged: () => void }) {
   const [panel, setPanel] = useState<Panel>(null);
@@ -18,6 +18,10 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
   const [src, setSrc] = useState<string | null>(null);
   const [spec, setSpec] = useState<LessonSpec | null>(null);
   const lessonPicker = useRef<HTMLInputElement>(null);
+  const [students, setStudents] = useState<{ key: string; name: string; solved: number; updatedAt: number }[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const loadStudents = async () => { await run(async () => { const r = await coachStudents(video.id); setStudents(r.students); setTotal(r.total); }); };
+  const removeStudent = async (key: string) => { if (await run(() => coachRemoveStudent(video.id, key))) await loadStudents(); };
 
   const run = async (fn: () => Promise<unknown>, ok?: string) => {
     setBusy(true); setError(""); setMsg("");
@@ -26,7 +30,7 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
     finally { setBusy(false); }
   };
 
-  const open = (p: Panel) => { setPanel(p === panel ? null : p); setValue(p === "note" ? video.note : p === "title" ? (video.title ?? "") : ""); setError(""); setMsg(""); };
+  const open = (p: Panel) => { setPanel(p === panel ? null : p); setValue(p === "note" ? video.note : p === "title" ? (video.title ?? "") : p === "link" ? (video.link ?? "") : ""); if (p === "students" && p !== panel) void loadStudents(); setError(""); setMsg(""); };
   const watch = () => run(async () => { const r = await coachPlay(video.id); setSrc(r.url); setSpec(r.spec); });
   const attachLesson = async (file: File | undefined) => {
     if (!file) return;
@@ -37,7 +41,9 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
   const copyLink = async () => setMsg((await copyText(watchLink(video.id))) ? "Link copied." : "Couldn't copy. Select the link manually.");
 
   const save = async () => {
-    const ok = panel === "title"
+    const ok = panel === "link"
+      ? await run(() => coachPatch(video.id, { link: value.trim() }), value.trim() ? "Page link saved. The feed card now opens that page." : "Page link removed.")
+      : panel === "title"
       ? await run(() => coachPatch(video.id, { title: value }), value.trim() ? "Title saved." : "Title removed.")
       : panel === "note"
       ? await run(() => coachPatch(video.id, { note: value }), "Note saved.")
@@ -68,6 +74,8 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
           {video.status === "ready" && !!video.puzzles && <Button size="sm" variant="outline" disabled={busy} onClick={removeLesson}>Remove lesson</Button>}
           {video.status === "ready" && <Button size="sm" variant="outline" onClick={() => open("password")}>Change password</Button>}
           <Button size="sm" variant="outline" onClick={() => open("title")}>{video.title ? "Edit title" : "Add title"}</Button>
+          <Button size="sm" variant="outline" onClick={() => open("link")}>{video.link ? "Edit page link" : "Page link"}</Button>
+          {!!video.puzzles && <Button size="sm" variant="outline" onClick={() => open("students")}>Students</Button>}
           <Button size="sm" variant="outline" onClick={() => open("note")}>Edit note</Button>
           <Button size="sm" variant="outline" className="text-red-700 hover:text-red-800" onClick={() => open("delete")}>Delete</Button>
         </div>
@@ -76,7 +84,7 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
       <input ref={lessonPicker} type="file" accept="application/json,.json" className="sr-only" tabIndex={-1} aria-label="Lesson file (.json)" onChange={(e) => void attachLesson(e.target.files?.[0])} />
       {src && spec && (
         <div className="mt-3 max-w-xl overflow-hidden rounded border border-gray-200">
-          <LessonPlayer src={src} spec={spec} lessonId={`preview-${video.id}`} onExpired={() => { setSrc(null); setSpec(null); setError("The watch link expired. Press Watch again."); }} />
+          <LessonPlayer src={src} spec={spec} lessonId={`preview-${video.id}`} preview onExpired={() => { setSrc(null); setSpec(null); setError("The watch link expired. Press Watch again."); }} />
           <button className="m-2 text-xs text-gray-500 underline" onClick={() => { setSrc(null); setSpec(null); }}>Close player</button>
         </div>
       )}
@@ -87,15 +95,30 @@ export default function CoachVideoRow({ video, onChanged }: { video: CoachVideo;
         </div>
       )}
 
-      {(panel === "note" || panel === "title" || panel === "password") && (
+      {(panel === "note" || panel === "title" || panel === "link" || panel === "password") && (
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <Input
-            aria-label={panel === "note" ? "Private note" : panel === "title" ? "Title" : "New password"}
+            aria-label={panel === "note" ? "Private note" : panel === "title" ? "Title" : panel === "link" ? "Page link" : "New password"}
             value={value} onChange={(e) => setValue(e.target.value)} disabled={busy} autoComplete="off"
-            maxLength={panel === "note" ? 200 : 100} placeholder={panel === "note" ? "Private note" : panel === "title" ? "Title shown to everyone (leave empty to remove)" : "New password (8+ characters)"}
+            maxLength={panel === "note" ? 200 : 100} placeholder={panel === "note" ? "Private note" : panel === "link" ? "/lessons/my-lesson/  (leave empty to remove)" : panel === "title" ? "Title shown to everyone (leave empty to remove)" : "New password (8+ characters)"}
           />
           {panel === "password" && <Button type="button" variant="outline" onClick={() => setValue(generatePassphrase())}>Generate</Button>}
           <Button disabled={busy || (panel === "password" && value.length < 8)} className="bg-blue-900 hover:bg-blue-800" onClick={save}>Save</Button>
+        </div>
+      )}
+      {panel === "students" && (
+        <div className="mt-3 rounded border border-gray-200 p-3 text-sm">
+          <p className="mb-2 font-medium text-gray-800">Students who typed a name (saved in the cloud)</p>
+          {students === null && <p className="text-gray-500">Loading…</p>}
+          {students?.length === 0 && <p className="text-gray-500">No one yet.</p>}
+          <ul className="space-y-1">
+            {students?.map((s) => (
+              <li key={s.key} className="flex items-center justify-between gap-2">
+                <span className="min-w-0 break-words">{s.name} · {s.solved}/{total} puzzles · {formatPosted(s.updatedAt)}</span>
+                <button type="button" disabled={busy} onClick={() => removeStudent(s.key)} className="text-xs text-red-700 underline disabled:opacity-50" aria-label={`Delete saved progress for ${s.name}`}>Delete</button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {panel === "delete" && (

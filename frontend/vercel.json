@@ -1,3 +1,6 @@
 {
+  "redirects": [
+    { "source": "/lessons/punish-opening-mistakes", "destination": "/lessons/punish-opening-mistakes/", "permanent": false }
+  ],
   "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
 }

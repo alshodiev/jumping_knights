@@ -8,6 +8,7 @@ export interface LessonPuzzle {
   answers: string[];
   hint?: string;
   explanation?: string;
+  orientation?: "white" | "black"; // overrides the lesson-level value for this puzzle
   last?: string;
 }
 export interface LessonSpec {
@@ -38,6 +39,13 @@ const KEY = (id: string) => `jk-lesson-${id}`;
 export function loadSolved(id: string): number[] {
   try { const v = JSON.parse(localStorage.getItem(KEY(id)) ?? "[]"); return Array.isArray(v) ? v.filter((n) => Number.isInteger(n)) : []; } catch { return []; }
 }
+export const nameKey = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, "").trim().replace(/\s+/g, " ").toLowerCase().slice(0, 40);
+const POS = (id: string) => `jk-lesson-pos-${id}`;
+export function loadPos(id: string): number { try { const n = Number(localStorage.getItem(POS(id))); return Number.isFinite(n) && n > 0 ? n : 0; } catch { return 0; } }
+export function savePos(id: string, t: number) { try { localStorage.setItem(POS(id), String(Math.floor(t * 10) / 10)); } catch { /* ok */ } }
+const LAST = "jk-student-name";
+export const lastName = () => { try { return localStorage.getItem(LAST) ?? ""; } catch { return ""; } };
+export const rememberName = (n: string) => { try { localStorage.setItem(LAST, n); } catch { /* ok */ } };
 export function saveSolved(id: string, solved: number[]) {
   try { localStorage.setItem(KEY(id), JSON.stringify(solved)); } catch { /* private mode: progress just isn't remembered */ }
 }

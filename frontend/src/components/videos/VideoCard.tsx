@@ -74,6 +74,23 @@ export default function VideoCard({ video, autoOpen = false, coach = false }: { 
     setError("This link has expired. Enter the password again to keep watching.");
   };
 
+  // A video that points at its own page on this site (e.g. a standalone lesson): the card is a link
+  if (video.link) {
+    const href = import.meta.env.BASE_URL.replace(/\/$/, "") + video.link;
+    return (
+      <article className="rounded-xl border border-gray-200 bg-white shadow-sm overflow-hidden">
+        <a href={href} aria-label={`${video.title || "Lesson"}: open the lesson`} className="flex w-full aspect-video flex-col items-center justify-center gap-2 bg-blue-900 text-white hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-900">
+          <Play className="h-12 w-12" aria-hidden />
+          <span className="text-sm font-medium">Open the interactive lesson</span>
+        </a>
+        <div className="px-4 py-3">
+          {video.title && <h3 className="mb-1 text-base font-semibold text-blue-900 break-words">{video.title}</h3>}
+          <p className="text-sm text-gray-600">Posted {posted}</p>
+        </div>
+      </article>
+    );
+  }
+
   return (
     <article className={src ? "rounded-xl border border-gray-200 bg-white shadow-sm overflow-hidden" : "rounded-xl border border-gray-200 bg-gray-100 overflow-hidden"}>
       {src && spec ? (
