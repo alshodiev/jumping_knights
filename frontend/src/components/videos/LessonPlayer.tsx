@@ -13,6 +13,7 @@ const pieceKey = (p: { color: string; type: string }) => p.color + p.type.toUppe
 
 const FILES = "abcdefgh";
 const LT = "#fff6dc", DK = "#56a0e8", ORANGE = "#ff8a1e";
+const NARROW_BELOW = 520; // px of video width
 const DEFAULT_BOARD = { left: 27.083, top: 5.833, size: 45.833 }; // centred on a 16:9 frame
 const fmt = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const PN: Record<string, string> = { n: "knight", b: "bishop", r: "rook", q: "queen", k: "king", p: "pawn" };
@@ -87,7 +88,8 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired, preview =
   // ---- the unit: 1% of the video width, so everything scales with the video ----
   useEffect(() => {
     const el = box.current; if (!el) return;
-    const measure = () => setNarrow(el.getBoundingClientRect().width < 640);
+    // Only phones get the big board that fills the video (easy to tap). Laptops and tablets use the board the video draws.
+    const measure = () => setNarrow(el.getBoundingClientRect().width < NARROW_BELOW);
     measure();
     const ro = new ResizeObserver(measure); ro.observe(el);
     return () => ro.disconnect();
