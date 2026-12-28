@@ -80,7 +80,9 @@ export default function LessonPlayer({ src, spec, lessonId, onExpired, preview =
   const isSolved = active !== null && solved.includes(active);
   const board = spec.board ?? DEFAULT_BOARD;
   const turn = useMemo(() => new Chess(p?.fen ?? puzzles[0].fen).turn(), [p, puzzles]);
-  const bottom = p?.orientation ?? spec.orientation ?? (turn === "b" ? "black" : "white");
+  // The board is always seen from the side to move, read from the puzzle's FEN (Black's turn = from Black's side).
+  // Neither `orientation` field is used, so lesson files and the Coach page need no changes.
+  const bottom = (p?.fen ?? puzzles[0].fen).split(" ")[1] === "b" ? "black" : "white";
 
   // ---- the unit: 1% of the video width, so everything scales with the video ----
   useEffect(() => {

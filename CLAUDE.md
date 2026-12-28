@@ -41,6 +41,6 @@ Marketing site for the Jumping Knights chess academy (New York).
 
 ## Student names, cloud progress, orientation, page links
 - Interactive lessons ask for a name before playing. Progress (solved puzzles + video position) is saved per lesson and per name (case/space-insensitive) in `jk/progress.json` via `PUT/GET /videos/:id/progress`, and also in the browser. Same name = resume; new name = start fresh. Anyone who knows a lesson id and a name can read that child's progress, so store nothing else there. The coach can list and delete students on /coach ("Students").
-- Each puzzle may set `orientation` ("white"/"black"); it beats the lesson-level `orientation`, which beats the side to move.
+- The board is always shown from the side to move, read from each puzzle's FEN (Black's turn = from Black's side). Any `orientation` field in a lesson file is accepted but ignored.
 - A video can have a `link` (a `/lessons/<slug>/` page on this site). Its feed card and `/watch/:id` then open that page. Standalone lessons live in `frontend/public/lessons/<slug>/` (plain files, served as-is; `vercel.json` redirects the no-slash URL).
 - Standalone lesson `punish-opening-mistakes` is the coach's own player (not our LessonPlayer). Credits in its READ ME must stay (rooster sound CC BY; Staunty pieces CC BY-NC-SA).
