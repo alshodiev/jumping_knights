@@ -183,6 +183,34 @@ async function main() {
     check("coach can make it private again", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { public: false } })).status === 200);
     check("private again: watch is closed", (await call("GET", `/api/videos/${id}/watch`)).status === 404);
 
+    // ---------- per-puzzle orientation, page links, student progress ----------
+    const spec2 = { version: 1, puzzles: [{ pause_at: 5, fen: FEN, orientation: "black", prompt: "Defend!", answers: ["Nc6"] }, { pause_at: 9, fen: FEN, orientation: "white", prompt: "Again", answers: ["Nc6"] }] };
+    check("per-puzzle orientation accepted", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: spec2 } })).status === 200);
+    check("orientation kept per puzzle", (await call("GET", `/api/coach/videos/${id}/spec`, { cookie })).json?.spec?.puzzles?.map((p: any) => p.orientation).join() === "black,white");
+    check("bad orientation rejected", (await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: { ...spec2, puzzles: [{ ...spec2.puzzles[0], orientation: "sideways" }] } } })).status === 400);
+    check("link must be a /lessons/ page", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { link: "https://evil.example/" } })).status === 400 && (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { link: "//evil.example/" } })).status === 400);
+    check("link saved and shown in feed", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { link: "/lessons/punish-opening-mistakes/" } })).status === 200 && (await call("GET", `/api/videos/${id}`)).json?.link === "/lessons/punish-opening-mistakes/");
+    check("link can be cleared", (await call("PATCH", `/api/coach/videos/${id}`, { cookie, body: { link: "" } })).status === 200 && !("link" in (await call("GET", `/api/videos/${id}`)).json));
+
+    const pg = `/api/videos/${id}/progress`;
+    check("no progress yet", (await call("GET", `${pg}?name=Sam`, { ip: "10.7.7.1" })).json?.found === false);
+    check("progress needs a name", (await call("PUT", pg, { body: { name: "  ", solved: [], position: 0 }, ip: "10.7.7.1" })).status === 400);
+    check("progress rejects bad puzzle numbers", (await call("PUT", pg, { body: { name: "Sam", solved: [5], position: 0 }, ip: "10.7.7.1" })).status === 400);
+    check("progress saved", (await call("PUT", pg, { body: { name: "Sam Lee", solved: [0], position: 12.5 }, ip: "10.7.7.1" })).status === 200);
+    const back = await call("GET", `${pg}?name=${encodeURIComponent("  sam   LEE ")}`, { ip: "10.7.7.1" });
+    check("same name (any case/spacing) resumes", back.json?.found === true && back.json?.solved?.join() === "0" && back.json?.position === 12.5, JSON.stringify(back.json));
+    check("a different name starts fresh", (await call("GET", `${pg}?name=Alex`, { ip: "10.7.7.1" })).json?.found === false);
+    await call("PUT", pg, { body: { name: "sam lee", solved: [1], position: 20 }, ip: "10.7.7.1" });
+    check("progress only moves forward (solved are merged)", (await call("GET", `${pg}?name=sam lee`, { ip: "10.7.7.1" })).json?.solved?.join() === "0,1");
+    await call("PUT", pg, { body: { name: "sam lee", solved: [], position: 0, reset: true }, ip: "10.7.7.1" });
+    check("start over replaces progress", (await call("GET", `${pg}?name=sam lee`, { ip: "10.7.7.1" })).json?.solved?.length === 0);
+    await call("PUT", pg, { body: { name: "Sam Lee", solved: [0], position: 12.5 }, ip: "10.7.7.1" });
+    check("progress for an unknown lesson is refused", (await call("PUT", `/api/videos/zzzzzzzzzzzz/progress`, { body: { name: "Sam", solved: [], position: 0 }, ip: "10.7.7.1" })).status === 404);
+    check("coach can see students", (await call("GET", `/api/coach/videos/${id}/progress`, { cookie })).json?.students?.[0]?.name === "Sam Lee");
+    check("student list needs sign-in", (await call("GET", `/api/coach/videos/${id}/progress`)).status === 401);
+    check("coach can delete a student", (await call("DELETE", `/api/coach/videos/${id}/progress/${encodeURIComponent("sam lee")}`, { cookie })).status === 200 && (await call("GET", `${pg}?name=Sam Lee`, { ip: "10.7.7.1" })).json?.found === false);
+    await call("PUT", `/api/coach/videos/${id}/spec`, { cookie, body: { spec: null } });
+
     // ---------- sign out ----------
     check("logout works", (await call("POST", "/api/coach/logout", { cookie })).status === 200);
     check("sign-in cookie is cleared by the browser on logout", /jk_coach=;/.test((await call("POST", "/api/coach/logout", { cookie })).headers.get("set-cookie") ?? ""));

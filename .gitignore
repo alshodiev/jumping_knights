@@ -12,3 +12,7 @@ dist/
 # lesson source material and extracted videos (large; uploaded through /coach, not committed)
 /artifacts/
 /lessons/
+
+# uploaded through the GitHub website instead (too big for a normal push)
+/frontend/public/lessons/punish-opening-mistakes/*.mp4
+/frontend/public/lessons/punish-opening-mistakes/*.json

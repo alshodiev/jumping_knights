@@ -38,3 +38,9 @@ Marketing site for the Jumping Knights chess academy (New York).
 
 ## Public videos
 - Coach can press "Make public / Make private" on any video (`VideoRec.public`). Public videos appear in the feed as playable cards for everyone; `GET /videos/:id/watch` returns the signed link (and lesson spec) only when `public` is true, and answers 404 otherwise. Private videos are unchanged: password required, guess limits apply.
+
+## Student names, cloud progress, orientation, page links
+- Interactive lessons ask for a name before playing. Progress (solved puzzles + video position) is saved per lesson and per name (case/space-insensitive) in `jk/progress.json` via `PUT/GET /videos/:id/progress`, and also in the browser. Same name = resume; new name = start fresh. Anyone who knows a lesson id and a name can read that child's progress, so store nothing else there. The coach can list and delete students on /coach ("Students").
+- Each puzzle may set `orientation` ("white"/"black"); it beats the lesson-level `orientation`, which beats the side to move.
+- A video can have a `link` (a `/lessons/<slug>/` page on this site). Its feed card and `/watch/:id` then open that page. Standalone lessons live in `frontend/public/lessons/<slug>/` (plain files, served as-is; `vercel.json` redirects the no-slash URL).
+- Standalone lesson `punish-opening-mistakes` is the coach's own player (not our LessonPlayer). Credits in its READ ME must stay (rooster sound CC BY; Staunty pieces CC BY-NC-SA).
